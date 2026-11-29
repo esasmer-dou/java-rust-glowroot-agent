@@ -31,9 +31,12 @@ public final class HttpThreadStats {
             Counters active = counters;
             // A micro start/stop must not initialize JVM management just to disable diagnostics.
             if (!required && active == null) return;
+            if (!required) counters = null;
             try {
                 if (active == null) {
-                    active = diagnosticCounters();
+                    ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+                    active = new Counters(threads,
+                            threads instanceof com.sun.management.ThreadMXBean bean ? bean : null);
                 }
                 ThreadMXBean threads = active.threads();
                 com.sun.management.ThreadMXBean allocations = active.allocations();
@@ -69,11 +72,12 @@ public final class HttpThreadStats {
             } catch (RuntimeException | LinkageError ignored) {
                 // Unsupported or restricted JVM counters remain unavailable in trace detail.
             } finally {
-                if (!required) {
+                if (required) {
+                    counters = active;
+                } else {
                     agentEnabledCpuTime = false;
                     agentEnabledContention = false;
                     agentEnabledAllocatedMemory = false;
-                    counters = null;
                 }
             }
         }
@@ -81,9 +85,14 @@ public final class HttpThreadStats {
 
     /** Captures cumulative counters only in the diagnostic profile. */
     public static long[] begin(boolean enabled) {
-        if (!enabled) return null;
+        return enabled ? beginIfActive() : null;
+    }
+
+    /** Reads active counters without initializing management from a request thread. */
+    public static long[] beginIfActive() {
+        Counters active = counters;
+        if (active == null) return null;
         try {
-            Counters active = diagnosticCounters();
             ThreadMXBean threads = active.threads();
             long threadId = Thread.currentThread().threadId();
             ThreadInfo info = threads.getThreadInfo(threadId, 0);
@@ -126,21 +135,6 @@ public final class HttpThreadStats {
     }
 
     private record Counters(ThreadMXBean threads, com.sun.management.ThreadMXBean allocations) {}
-
-    private static Counters diagnosticCounters() {
-        Counters active = counters;
-        if (active != null) return active;
-        synchronized (LIFECYCLE_LOCK) {
-            active = counters;
-            if (active == null) {
-                ThreadMXBean threads = ManagementFactory.getThreadMXBean();
-                active = new Counters(threads,
-                        threads instanceof com.sun.management.ThreadMXBean bean ? bean : null);
-                counters = active;
-            }
-            return active;
-        }
-    }
 
     private static long allocatedBytes(com.sun.management.ThreadMXBean allocations, long threadId) {
         if (allocations == null

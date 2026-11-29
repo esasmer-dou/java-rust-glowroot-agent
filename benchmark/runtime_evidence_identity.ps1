@@ -24,6 +24,11 @@ $runtimePaths = @(
     "benchmark/app.Dockerfile",
     "benchmark/rest-app/src"
 )
+$measurementPaths = @(
+    'benchmark/spring_boot_gate.ps1', 'benchmark/gate_statistics.ps1',
+    'benchmark/warmup_statistics.ps1', 'benchmark/measurement_contract.ps1',
+    'benchmark/docker_observer.ps1', 'benchmark/proc_observer.py', 'benchmark/wrk_metrics.lua'
+)
 
 function Resolve-GitObject([string] $Commit, [string] $Path) {
     $object = (& git -C $projectRoot rev-parse "${Commit}:$Path" 2>&1) -join ""
@@ -40,6 +45,9 @@ if ($summaries.Count -ne 1) {
 }
 $summary = Get-Content -Raw -LiteralPath $summaries[0].FullName | ConvertFrom-Json
 if ($summary.passed -ne $true -or $summary.release_evidence -ne $true `
+        -or $summary.measurement_schema -ne 2 `
+        -or $summary.measurement_contract.steady_memory -ne 'natural' `
+        -or $summary.measurement_contract.observer -ne 'external_cgroup_proc_smaps_rollup' `
         -or $summary.benchmark_classification -ne "production" `
         -or $summary.application_kind -ne "rust-java-rest" `
         -or $summary.required_rest_version -ne $RequiredRestVersion `
@@ -67,12 +75,18 @@ foreach ($path in $runtimePaths) {
     }
 }
 
+$measurementObjects = foreach ($path in $measurementPaths) {
+    $currentObject = Resolve-GitObject -Commit $CurrentCommit -Path $path
+    $evidenceObject = Resolve-GitObject -Commit $EvidenceCommit -Path $path
+    if ($currentObject -ne $evidenceObject) { throw "Measurement evidence mismatch for $path." }
+    [ordered]@{path=$path; current_object=$currentObject; evidence_object=$evidenceObject; matches=$true}
+}
 $outputDirectory = Split-Path -Parent $OutputPath
 if (-not [string]::IsNullOrWhiteSpace($outputDirectory)) {
     New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
 }
 [ordered]@{
-    schema = 1
+    schema = 2
     passed = $true
     current_commit = $CurrentCommit
     evidence_commit = $EvidenceCommit
@@ -85,6 +99,7 @@ if (-not [string]::IsNullOrWhiteSpace($outputDirectory)) {
         [IO.Path]::GetFullPath($EvidenceRoot),
         $summaries[0].FullName)
     runtime_objects = @($objects)
+    measurement_objects = @($measurementObjects)
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $OutputPath -Encoding utf8
 
 Write-Host "Runtime evidence identity verified: current=$CurrentCommit evidence=$EvidenceCommit reused=$($CurrentCommit -ne $EvidenceCommit)."

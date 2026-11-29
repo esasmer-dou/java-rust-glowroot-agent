@@ -163,6 +163,17 @@ before extraction or rejected by backpressure increments the drop counter and do
 business response. A weak reference is intentional: telemetry must not retain an arbitrary Java
 exception graph merely to improve an optional trace.
 
+The unreleased completion optimization combines the HTTP aggregate and deferred error capture
+in one JNI call when an aggregate-only completion carries an error and the active profile enables
+error stacks. It does not add a queue or exporter thread. Successful completions and profiles without
+error stacks keep the existing aggregate call; detailed HTTP traces keep their existing path.
+The additive export preserves Glowroot ABI 6. Its presence is checked at initialization, so an
+older ABI 6 binary uses the original aggregate-plus-error path without per-request linkage probes.
+The one-time native activation log reports `http_completion=combined` or `http_completion=legacy`.
+It describes export availability; successful requests still use the existing aggregate call.
+No new property or application handler change is required. This is a narrower boundary, not a
+claim of lower RSS or faster HTTP requests before the corresponding measurements pass.
+
 The adapters do not use bytecode weaving, Byte Buddy/ASM, Java gRPC/Netty, or a general-purpose
 event bus. Reactor Netty is supplied by the WebFlux application, never by the agent. Use the full
 Glowroot agent when Spring-specific arbitrary method weaving, automatic JDBC proxying, arbitrary JMX

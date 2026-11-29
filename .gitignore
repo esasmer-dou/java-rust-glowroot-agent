@@ -16,6 +16,17 @@
 !/benchmark/benchmark_isolation.ps1
 !/benchmark/embedded_server_dependency_gate.ps1
 !/benchmark/gate_statistics.ps1
+!/benchmark/measurement_contract.ps1
+!/benchmark/analyze_owner_ab.ps1
+!/benchmark/docker_observer.ps1
+!/benchmark/proc_observer.py
+!/benchmark/wait_tcp_drain.py
+!/benchmark/wrk_metrics.lua
+!/benchmark/test_measurement_contract.ps1
+!/benchmark/test_owner_analysis.ps1
+!/benchmark/test_proc_observer.py
+!/benchmark/MEASUREMENT.md
+!/benchmark/MEASUREMENT.tr.md
 !/benchmark/glowroot_gate.ps1
 !/benchmark/non_web_gate.ps1
 !/benchmark/native_runtime_contract.ps1
@@ -46,7 +57,6 @@
 /scripts/*
 !/scripts/sync-native-artifacts.ps1
 !/scripts/test-verify-production-gate.ps1
-!/scripts/verify-container-runtime.sh
 !/scripts/verify-linux-native-compatibility.sh
 !/scripts/verify-production-gate.ps1
 /scripts/performance-runner/
@@ -100,3 +110,7 @@ Thumbs.db
 *~
 *.swp
 *.swo
+
+# Local workspace output and maintainer-only tools
+/artifacts/
+/benchmarks/
