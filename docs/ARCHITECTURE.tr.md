@@ -164,6 +164,18 @@ okunmadan önce GC tarafından temizlenirse veya backpressure nedeniyle kabul ed
 artar. Uygulama yanıtı değişmez. Zayıf referans bilinçli bir seçimdir; isteğe bağlı trace için
 büyük bir Java exception nesne grafiği bellekte tutulmaz.
 
+Henüz yayımlanmayan tamamlanma optimizasyonu, ayrıntılı HTTP trace'i seçilmemiş hatalı bir
+çağrıda HTTP toplamını ve ertelenmiş hata yakalamayı tek JNI çağrısında birleştirir.
+Bu yol yalnız aktif profil hata stack bilgisini açtığında kullanılır. Yeni kuyruk veya exporter
+thread'i eklenmez. Başarılı çağrılar ve hata stack'i kapalı profiller mevcut toplam çağrısını
+kullanır. Ayrıntılı HTTP trace yolu değişmez. Ek export, Glowroot ABI 6 sözleşmesini korur.
+Export başlangıçta kontrol edilir. Eski ABI 6 binary, her istekte linkage kontrolü yapmadan
+mevcut iki çağrılı yola devam eder. Native motor açılırken bir kez yazılan log,
+`http_completion=combined` veya `http_completion=legacy` değerini gösterir. Bu alan export'un
+varlığını belirtir. Başarılı çağrılar mevcut toplam çağrısını kullanmaya devam eder.
+Yeni property veya handler değişikliği gerekmez.
+Bu düzenleme tek başına daha düşük RSS ya da daha hızlı HTTP isteği kanıtı değildir.
+
 Adaptörler bytecode weaving, Byte Buddy/ASM, Java gRPC/Netty veya genel event bus kullanmaz. Reactor
 Netty'yi agent değil, WebFlux uygulaması sağlar. Spring'e özel method, JDBC, JMX veya profiler
 instrumentation gerekiyorsa tam Glowroot agent kullanın. Sınırlı profiller yalnız açık SQL slotu,

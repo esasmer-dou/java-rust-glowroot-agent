@@ -11,8 +11,12 @@ import java.time.Duration;
 public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, OperationTelemetrySink {
 
     static final int EXPECTED_GLOWROOT_ABI = 6;
+    private static final boolean COMBINED_HTTP_COMPLETION_ENABLED = combinedHttpCompletionEnabled(
+            System.getProperty("reactor.glowroot.http.combined-completion-enabled"),
+            System.getenv("REACTOR_GLOWROOT_HTTP_COMBINED_COMPLETION_ENABLED"));
     private static volatile NativeTelemetry current;
     private static volatile boolean operationsSupported;
+    private static volatile boolean completionSupported;
     private NativeTelemetry previous;
     private static final Object LIFECYCLE_LOCK = new Object();
     private static int references;
@@ -94,6 +98,21 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
         }
     }
 
+    // Startup-only, default-off opt-in; JVM properties take precedence over the environment.
+    static boolean combinedHttpCompletionEnabled(String property, String environment) {
+        return Boolean.parseBoolean(property == null ? environment : property);
+    }
+
+    static boolean probeCombinedHttpCompletion(boolean enabled, Runnable probe) {
+        if (!enabled) return false;
+        try {
+            probe.run();
+            return true;
+        } catch (UnsatisfiedLinkError olderNative) {
+            return false;
+        }
+    }
+
     /**
      * Activates this prepared facade once on the caller's bootstrap thread. No executor is added.
      * @return this active facade
@@ -126,6 +145,8 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
             }
             boolean firstReference = references == 0;
             if (firstReference) {
+                completionSupported = probeCombinedHttpCompletion(COMBINED_HTTP_COMPLETION_ENABLED,
+                        () -> nativeRecordHttpCompletion(-1, 200, 0, 0, null));
                 try { operationsSupported = nativeOperationApiVersion() >= 1; }
                 catch (UnsatisfiedLinkError olderNative) { operationsSupported = false; }
                 if (!operationsSupported) System.err.println("Java-Rust Glowroot: native operation API "
@@ -172,6 +193,7 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
                         "Java-Rust Glowroot native telemetry active: abi=" + abi
                                 + ", profile=" + config.profile().propertyValue()
                                 + ", application=" + config.applicationName()
+                                + ", http_completion=" + (completionSupported ? "combined" : "legacy")
                 );
             }
             references++;
@@ -252,6 +274,19 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
     public void recordHttp(int slot, int status, long durationNanos, int sampleWeight) {
         if (!closed) {
             nativeRecordHttp(slot, status, durationNanos, sampleWeight);
+        }
+    }
+
+    @Override
+    public void recordHttpCompletion(int slot, int status, long durationNanos, int sampleWeight, Throwable error) {
+        if (closed || slot < 0) return;
+        if (error == null || !errorStacksEnabled()) {
+            nativeRecordHttp(slot, status, durationNanos, sampleWeight);
+        } else if (completionSupported) {
+            nativeRecordHttpCompletion(slot, status, durationNanos, sampleWeight, error);
+        } else {
+            // Additive export: older ABI 6 binaries retain the existing safe path.
+            HttpTelemetrySink.super.recordHttpCompletion(slot, status, durationNanos, sampleWeight, error);
         }
     }
 
@@ -622,6 +657,9 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
             int status,
             long durationNanos,
             int sampleWeight);
+
+    private static native void nativeRecordHttpCompletion(
+            int slot, int status, long durationNanos, int sampleWeight, Throwable error);
 
     private static native void nativeRecordHttpDetail(
             int slot,

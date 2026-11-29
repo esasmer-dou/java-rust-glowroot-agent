@@ -2,6 +2,7 @@ package com.reactor.glowroot.agent.spring;
 
 import com.reactor.glowroot.agent.http.HttpTraceMetadata;
 import com.reactor.glowroot.agent.http.HttpRequestTraceState;
+import com.reactor.glowroot.agent.http.HttpThreadStats;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -18,6 +19,7 @@ class RustGlowrootMvcEnricherTest {
     void capturesControllerAndExceptionWithoutConsumingTheApplicationError() throws Exception {
         HttpRequestTraceState.setEnabled(true);
         try {
+            HttpThreadStats.setEnabled(true);
             RustGlowrootMvcEnricher enricher = new RustGlowrootMvcEnricher(true);
             MockHttpServletRequest request = new MockHttpServletRequest("POST", "/orders");
             MockHttpServletResponse response = new MockHttpServletResponse();
@@ -37,6 +39,7 @@ class RustGlowrootMvcEnricherTest {
             enricher.afterCompletion(request, response, handler, failure);
             assertNull(HttpRequestTraceState.current());
         } finally {
+            HttpThreadStats.setEnabled(false);
             HttpRequestTraceState.setEnabled(false);
         }
     }

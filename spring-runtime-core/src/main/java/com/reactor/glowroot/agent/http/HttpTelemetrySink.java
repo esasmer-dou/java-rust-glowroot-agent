@@ -8,6 +8,12 @@ public interface HttpTelemetrySink {
     /** Records an exact aggregate and optionally marks the request as a bounded trace sample. */
     void recordHttp(int slot, int status, long durationNanos, int sampleWeight);
 
+    /** One completion boundary; native sinks can combine aggregate and bounded error capture. */
+    default void recordHttpCompletion(int slot, int status, long durationNanos, int sampleWeight, Throwable error) {
+        recordHttp(slot, status, durationNanos, sampleWeight);
+        if (error != null) recordError(slot, durationNanos, error);
+    }
+
     /** Records one trace-selected completion with bounded HTTP and controller metadata. */
     default void recordHttpDetail(
             int slot,
@@ -44,8 +50,7 @@ public interface HttpTelemetrySink {
             long waitedNanos,
             long allocatedBytes,
             Throwable error) {
-        recordHttp(slot, status, durationNanos, sampleWeight);
-        if (error != null) recordError(slot, durationNanos, error);
+        recordHttpCompletion(slot, status, durationNanos, sampleWeight, error);
     }
 
     /** Records selected Spring and Dubbo request details without retaining application objects. */

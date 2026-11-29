@@ -5,6 +5,24 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AggregateCompletionTest {
+    @Test void aggregateUsesOneSinkBoundaryIncludingFailures() {
+        int[] completions = {0};
+        Throwable failure = new IllegalArgumentException("invalid order");
+        Sink sink = new Sink() {
+            @Override public void recordHttpCompletion(int slot, int status, long duration, int weight, Throwable error) {
+                completions[0]++;
+                assertEquals(500, status);
+                assertEquals(123, duration);
+                assertSame(failure, error);
+            }
+            @Override public void recordHttp(int slot, int status, long duration, int weight) {
+                fail("Must use the combined completion boundary");
+            }
+        };
+        new BoundedHttpTelemetry(sink, config()).recordAggregate("/orders", 200, 123, failure);
+        assertEquals(1, completions[0]);
+    }
+
     @Test void preservesExactCountsErrorsAndNativeRouteCaching() {
         Sink sink = new Sink();
         BoundedHttpTelemetry telemetry = new BoundedHttpTelemetry(sink, config());

@@ -20,7 +20,6 @@ import reactor.util.context.Context;
 public final class RustGlowrootWebFilter implements WebFilter, Ordered {
 
     private final BoundedHttpTelemetry telemetry;
-    private final boolean threadStatsEnabled;
     private final int order;
 
     /** Creates a WebFlux filter backed by the process-scoped Rust telemetry runtime. */
@@ -45,7 +44,6 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
             TelemetryConfig config,
             int order) {
         this.telemetry = new BoundedHttpTelemetry(telemetry, config);
-        this.threadStatsEnabled = config.profile().diagnosticsEnabled();
         this.order = order;
     }
 
@@ -58,7 +56,7 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         int flags = telemetry.beginObservation();
         long startedAtNanos = flags == 0 ? 0L : System.nanoTime();
-        long[] threadStatsStart = HttpThreadStats.begin(threadStatsEnabled);
+        long[] threadStatsStart = HttpThreadStats.beginIfActive();
         try {
             return new ObservedMono(
                     chain.filter(exchange),

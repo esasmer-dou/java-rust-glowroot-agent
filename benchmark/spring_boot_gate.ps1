@@ -27,6 +27,9 @@ param(
     [double] $CpuLimit = 1.0,
     [bool] $PinSingleCpuQuotaToOneLogicalCpu = $false,
     [string] $MemoryLimit = "256m",
+    [ValidateSet('natural', 'post-gc')]
+    [string] $SteadyMemoryMode = 'natural',
+    [string] $ObserverImage = 'python:3.12-slim-bookworm',
     [string] $SlotACpuSet = "0",
     [string] $SlotBCpuSet = "2",
     [string] $RunnerCpuSet = "4-5",
@@ -114,6 +117,8 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "gate_statistics.ps1")
 . (Join-Path $ScriptDir "warmup_statistics.ps1")
 . (Join-Path $ScriptDir "native_runtime_contract.ps1")
+. (Join-Path $ScriptDir "measurement_contract.ps1")
+. (Join-Path $ScriptDir "docker_observer.ps1")
 $ProjectRoot = Split-Path -Parent $ScriptDir
 [xml]$rootPom = Get-Content -Raw -LiteralPath (Join-Path $ProjectRoot "pom.xml")
 $agentVersion = "$($rootPom.project.version)".Trim()
@@ -121,6 +126,7 @@ if ([string]::IsNullOrWhiteSpace($agentVersion)) {
     throw "Cannot resolve the agent version from the root pom.xml."
 }
 $IsRustJavaRest = $ApplicationKind -eq "rust-java-rest"
+if ($IsRustJavaRest -and $SteadyMemoryMode -eq 'post-gc') { throw 'REST has no forced-GC measurement endpoint; use natural mode.' }
 $IsWebFlux = $ApplicationKind -eq "spring-webflux"
 if ($IsRustJavaRest -and $ServletContainer -ne "tomcat") {
     throw "ServletContainer does not apply to the rust-java-rest application kind."
@@ -167,6 +173,8 @@ $Candidate = "$namePrefix-glowroot-candidate"
 $Collector = "$namePrefix-glowroot-collector"
 $LoadRunner = "$namePrefix-glowroot-load-runner"
 $ContainerCpuSets = @{}
+$ObserverDirectories = @{}
+$ObserverImageId = $null
 
 $EndpointMap = if ($IsRustJavaRest) {
     @{
@@ -206,6 +214,7 @@ function Invoke-Checked([string] $File, [string[]] $Arguments, [string] $Working
 }
 
 function Remove-Container([string] $Name) {
+    Stop-ReactorObserver $Name
     if (& docker ps -a --format "{{.Names}}" | Where-Object { $_ -eq $Name }) {
         & docker rm -f $Name *> $null
     }
@@ -341,6 +350,11 @@ function Start-LoadRunner {
     if ($LASTEXITCODE -ne 0 -or $running -ne "true") {
         throw "Persistent wrk load runner did not start."
     }
+    Invoke-Checked docker @('cp', (Join-Path $ScriptDir 'wrk_metrics.lua'), "${LoadRunner}:/tmp/wrk_metrics.lua") $ProjectRoot | Out-Null
+    # Some wrk builds print a version followed by usage and return 1 without a URL.
+    $version = (& docker exec $LoadRunner wrk --version 2>&1) -join "`n"
+    if ($version -notmatch '(?m)^wrk\s+\d+\.') { throw "Cannot identify wrk binary: $version" }
+    $version | Set-Content (Join-Path $Results 'wrk-version.txt') -Encoding utf8
 }
 
 function Get-ApplicationExecutionCpuSet([string] $ReservedCpuSet) {
@@ -364,21 +378,16 @@ function Invoke-Curl([string] $Url, [string] $Method = "GET") {
 }
 
 function Invoke-Warmup([string] $Target, [string] $Path) {
-    $args = @("exec", $LoadRunner, "wrk", "-t2", "-c32", "-d$Warmup", "http://${Target}:8080$Path")
-    $output = $null
-    foreach ($attempt in 1..3) {
-        $output = & docker @args 2>&1
-        if ($LASTEXITCODE -eq 0) { break }
-        if ($attempt -eq 3) {
-            throw "Warmup failed for ${Target}${Path}:`n$($output -join "`n")"
-        }
-        Start-Sleep -Seconds 1
-    }
+    $args = @("exec", $LoadRunner, "wrk", "-t2", "-c32", "-d$Warmup", '-s', '/tmp/wrk_metrics.lua', "http://${Target}:8080$Path")
+    $output = & docker @args 2>&1
+    $exitCode = $LASTEXITCODE
     $text = $output -join "`n"
-    if ($text -notmatch 'Requests/sec:\s+([0-9.]+)') {
-        throw "Cannot parse warmup RPS for ${Target}${Path}:`n$text"
-    }
-    return [double] $Matches[1]
+    $text | Set-Content (Join-Path $Results ("warmup-$Target-" + [guid]::NewGuid().ToString('N') + '.log')) -Encoding utf8
+    if ($exitCode -ne 0) { throw "Warmup failed for ${Target}${Path}:`n$text" }
+    $metric = Read-ReactorWrkMetric $text
+    Assert-ReactorTransport $metric
+    if ($metric.non_2xx_pct -gt $MaxAbsoluteNon2xxPercent) { throw "Warmup HTTP error ceiling exceeded for ${Target}${Path}" }
+    return $metric.useful_rps
 }
 
 function Invoke-InterleavedPreWarm([string] $Target) {
@@ -730,6 +739,7 @@ function Start-App([string] $Name, [string] $CpuSet, [bool] $Enabled, [int] $Pai
     Write-Host "Application $Name reserved CPU group $CpuSet and executes on CPU set $executionCpuSet."
     Wait-Http $Name
     $started.Stop()
+    Start-ReactorObserver $Name
     return $started.Elapsed.TotalMilliseconds
 }
 
@@ -803,13 +813,11 @@ function Convert-LatencyToMs([double] $Value, [string] $Unit) {
 }
 
 function Get-ContainerMetrics([string] $Name) {
-    $raw = (& docker exec $Name sh -c 'awk "/VmRSS:/{rss=\$2}/Threads:/{threads=\$2} END{print rss,threads}" /proc/1/status; cat /sys/fs/cgroup/memory.current' 2>&1)
-    if ($LASTEXITCODE -ne 0 -or $raw.Count -lt 2) { throw "Cannot read metrics from $Name" }
-    $process = "$($raw[0])" -split "\s+"
+    $sample = Get-ReactorObserverSample $Name
     return [pscustomobject]@{
-        process_rss_mib = [math]::Round(([double]$process[0] / 1024.0), 3)
-        threads = [int]$process[1]
-        container_mib = [math]::Round(([double]$raw[1] / 1MB), 3)
+        process_rss_mib = $sample.rss_kib / 1024.0
+        threads = [int]$sample.threads
+        container_mib = $sample.container_bytes / 1MB
     }
 }
 
@@ -826,9 +834,11 @@ function Get-StableContainerMetrics([string] $Name, [int] $SampleCount = 5) {
     }
 }
 
-function Prepare-SteadyMemoryMeasurement([string] $Name) {
-    if (-not $IsRustJavaRest) {
-        Invoke-Curl "http://${Name}:8080/internal/benchmark/full-gc" "POST" | Out-Null
+function Prepare-SteadyMemoryMeasurement([string[]] $Names) {
+    if ($SteadyMemoryMode -eq 'post-gc') {
+        foreach ($name in $Names) {
+            Invoke-Curl "http://${name}:8080/internal/benchmark/full-gc" "POST" | Out-Null
+        }
     }
     Start-Sleep -Seconds 5
 }
@@ -867,26 +877,22 @@ function Invoke-Wrk([string] $Target, [string] $Path, [int] $Concurrency, [int] 
     $siblingCpus = if ($IsLinux) {
         @($physicalCpus | Where-Object { $applicationCpus -notcontains $_ })
     } else { @() }
-    $wrkCommand = "wrk -t2 -c$Concurrency -d$Duration --latency '$targetUrl' " +
+    $wrkCommand = "wrk -t2 -c$Concurrency -d$Duration --latency -s /tmp/wrk_metrics.lua '$targetUrl' " +
             "> '$resultFile' 2>&1; printf '%s' `$? > '$exitFile'"
+    $windowStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
     & docker exec -d $LoadRunner sh -c $wrkCommand
     if ($LASTEXITCODE -ne 0) { throw "Cannot start wrk measurement for ${Target}${Path}." }
-    $maxRss = 0.0
-    $maxContainer = 0.0
-    $maxThreads = 0
     $deadline = (Get-Date).AddMinutes(2)
     while ($true) {
-        $sample = Get-ContainerMetrics $Target
-        $maxRss = [math]::Max($maxRss, $sample.process_rss_mib)
-        $maxContainer = [math]::Max($maxContainer, $sample.container_mib)
-        $maxThreads = [math]::Max($maxThreads, $sample.threads)
+        [void](Get-ReactorObserverSample $Target)
         & docker exec $LoadRunner sh -c "test -f '$exitFile'" *> $null
         if ($LASTEXITCODE -eq 0) { break }
         if ((Get-Date) -ge $deadline) {
             throw "wrk measurement timed out for ${Target}${Path}."
         }
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Seconds 1
     }
+    $windowEnd = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
     $hostAfter = if ($IsLinux) { Get-ReactorLinuxCpuSnapshot } else { $null }
     $hostStealPercent = if ($IsLinux) {
         (Get-ReactorLinuxCpuWindow -Before $hostBefore -After $hostAfter -Cpus $applicationCpus).steal_percent
@@ -896,32 +902,31 @@ function Invoke-Wrk([string] $Target, [string] $Path, [int] $Concurrency, [int] 
     } else { 0.0 }
     $exitCode = ((& docker exec $LoadRunner cat $exitFile 2>&1) -join "").Trim()
     $output = (& docker exec $LoadRunner cat $resultFile 2>&1) -join "`n"
+    $output | Set-Content (Join-Path $Results "wrk-$Sequence.log") -Encoding utf8
     & docker exec $LoadRunner sh -c "rm -f '$resultFile' '$exitFile'" *> $null
     if ($exitCode -ne "0") { throw "wrk failed with exit code $exitCode for ${Target}${Path}:`n$output" }
-    if ($output -notmatch 'Requests/sec:\s+([0-9.]+)') { throw "Cannot parse wrk RPS:`n$output" }
-    $rps = [double]$Matches[1]
-    if ($output -notmatch '(?m)^\s*([0-9]+) requests in ') { throw "Cannot parse wrk request count:`n$output" }
-    $requests = [int64]$Matches[1]
-    if ($output -notmatch '(?m)^\s*99%\s+([0-9.]+)(us|ms|s)') { throw "Cannot parse wrk p99:`n$output" }
-    $p99 = Convert-LatencyToMs ([double]$Matches[1]) $Matches[2]
-    $non2xx = if ($output -match 'Non-2xx or 3xx responses:\s+([0-9]+)') { [int64]$Matches[1] } else { 0 }
-    $non2xxRate = if ($requests -eq 0) { 100.0 } else { 100.0 * $non2xx / $requests }
-    if ($maxRss -eq 0) {
-        $sample = Get-ContainerMetrics $Target
-        $maxRss = $sample.process_rss_mib
-        $maxContainer = $sample.container_mib
-        $maxThreads = $sample.threads
-    }
+    $metric = Read-ReactorWrkMetric $output
+    Assert-ReactorTransport $metric
+    # The observer writes a complete CSV row before atomically publishing latest.json.
+    # Snapshot the completed prefix, not a concurrently appended partial row.
+    $last = Get-ReactorObserverSample $Target
+    $csv = @(Get-Content (Join-Path $ObserverDirectories[$Target] 'memory.csv') -TotalCount ($last.sample_index + 1))
+    $samples = @($csv | ConvertFrom-Csv)
+    if ($samples.Count -ne $last.sample_index) { throw 'Observer CSV prefix is incomplete' }
+    $memory = Get-ReactorMemoryWindow -Samples $samples -Start $windowStart -End $windowEnd
+    [ordered]@{start=$windowStart; end=$windowEnd; scope='orchestrated_wrk_window'; memory=$memory; transport=$metric} |
+        ConvertTo-Json -Depth 6 | Set-Content (Join-Path $Results "window-$Sequence.json") -Encoding utf8
     return [pscustomobject]@{
-        rps = [math]::Round($rps, 2)
-        useful_rps = [math]::Round($rps * (1.0 - ($non2xxRate / 100.0)), 2)
-        p99_ms = [math]::Round($p99, 3)
-        requests = $requests
-        non_2xx = $non2xx
-        non_2xx_pct = [math]::Round($non2xxRate, 6)
-        process_rss_mib = $maxRss
-        container_mib = $maxContainer
-        threads = $maxThreads
+        rps = $metric.rps
+        useful_rps = $metric.useful_rps
+        p99_ms = $metric.p99_ms
+        requests = $metric.requests
+        non_2xx = $metric.non_2xx
+        non_2xx_pct = $metric.non_2xx_pct
+        transport_errors = $metric.transport_errors
+        process_rss_mib = $memory.load_sampled_peak_rss_mib
+        container_mib = $memory.load_sampled_peak_container_mib
+        threads = $memory.threads
         host_sibling_busy_percent = [math]::Round($hostSiblingBusyPercent, 3)
         host_steal_percent = [math]::Round($hostStealPercent, 3)
     }
@@ -1069,6 +1074,8 @@ if ($PairedWarmupRatioGate -and $SequentialVariants) {
     throw "PairedWarmupRatioGate requires parallel, core-swapped baseline/candidate execution."
 }
 Set-ReactorCurrentProcessCpuAffinity -CpuSet $OrchestratorCpuSet
+$ObserverImageId = Resolve-ReactorImage $ObserverImage
+$WrkImage = Resolve-ReactorImage $WrkImage
 if (-not $SkipHostPreflight) {
     if ($HostStabilizationSeconds -gt 0) {
         Write-Host "Waiting $HostStabilizationSeconds seconds after build before host preflight."
@@ -1092,6 +1099,8 @@ Assert-ReactorBenchmarkCpuIsolation -RunnerImage $RunnerImage `
         -AllowSharedApplicationSlots:$SequentialVariants `
         -AllowRunnerCollectorSiblingSharing:$AllowRunnerCollectorSiblingSharing `
         -AllowSharedInfrastructureGroup:$AllowSharedInfrastructureCpuGroup
+[ordered]@{observer_image=$ObserverImageId; wrk_image=$WrkImage} | ConvertTo-Json |
+    Set-Content (Join-Path $Results 'measurement-images.json') -Encoding utf8
 Start-Collector
 Start-LoadRunner
 $records = [Collections.Generic.List[object]]::new()
@@ -1164,6 +1173,7 @@ try {
                         requests = $metric.requests
                         non_2xx = $metric.non_2xx
                         non_2xx_pct = $metric.non_2xx_pct
+                        transport_errors = $metric.transport_errors
                         process_rss_mib = $metric.process_rss_mib
                         container_mib = $metric.container_mib
                         threads = $metric.threads
@@ -1263,6 +1273,7 @@ try {
                     requests = $metric.requests
                     non_2xx = $metric.non_2xx
                     non_2xx_pct = $metric.non_2xx_pct
+                    transport_errors = $metric.transport_errors
                     process_rss_mib = $metric.process_rss_mib
                     container_mib = $metric.container_mib
                     threads = $metric.threads
@@ -1272,11 +1283,7 @@ try {
                 Start-Sleep -Seconds 2
             }
         }
-        if (-not $IsRustJavaRest) {
-            Invoke-Curl "http://${Baseline}:8080/internal/benchmark/full-gc" "POST" | Out-Null
-            Invoke-Curl "http://${Candidate}:8080/internal/benchmark/full-gc" "POST" | Out-Null
-        }
-        Start-Sleep -Seconds 5
+        Prepare-SteadyMemoryMeasurement @($Baseline, $Candidate)
         $memoryVariants = if ($pair % 2 -eq 1) {
             @("baseline", "candidate")
         } else {
@@ -1516,9 +1523,21 @@ ConvertTo-Json -InputObject @($invalidPairAttemptDetails) -Depth 8 |
         Set-Content (Join-Path $Results "invalid-pair-attempts.json") -Encoding utf8
 [ordered]@{
     passed = $passedAll
-    benchmark_classification = if ($DevelopmentQuickMode) { "development-only" } else { "production" }
-    release_evidence = -not $DevelopmentQuickMode
+    benchmark_classification = if ($DevelopmentQuickMode) { "development-only" } elseif ($SteadyMemoryMode -ne 'natural') { "diagnostic-reclaim" } else { "production" }
+    release_evidence = -not $DevelopmentQuickMode -and $SteadyMemoryMode -eq 'natural'
     application_kind = $ApplicationKind
+    measurement_schema = 2
+    measurement_contract = [ordered]@{
+        observer = 'external_cgroup_proc_smaps_rollup'
+        observer_image = $ObserverImageId
+        wrk_image = $WrkImage
+        interval_seconds = 1
+        load_memory = 'sampled_peak_in_orchestrated_wrk_window'
+        steady_memory = $SteadyMemoryMode
+        useful_rps = 'completed_2xx_and_3xx_per_second_not_strict_200'
+        p99 = 'median_of_run_p99_not_pooled_percentile'
+        transport_errors = 'zero_required_warmup_and_measurement'
+    }
     web_runtime = if ($IsRustJavaRest) { "rust-hyper" } else { $ServletContainer }
     measured_endpoint_classes = @($endpoints)
     smoked_endpoint_classes = @($EndpointMap.Keys | Sort-Object)
@@ -1664,7 +1683,7 @@ $activationDescription = if ($IsRustJavaRest) {
     if ($UseJavaAgentBootstrap) { "optional -javaagent bootstrap + starter" } else { "recommended starter + properties" }
 }
 $lines.Add("Application: **$ApplicationKind**. Activation: **$activationDescription**.")
-$lines.Add("Benchmark classification: **$(if ($DevelopmentQuickMode) { 'development-only; not release evidence' } else { 'production release evidence' })**.")
+$lines.Add("Benchmark classification: **$(if ($DevelopmentQuickMode) { 'development-only; not release evidence' } elseif ($SteadyMemoryMode -ne 'natural') { 'diagnostic reclaim; not release evidence' } else { 'production release evidence' })**.")
 $lines.Add($compatibilityDescription)
 $lines.Add("Measured endpoint classes: $($endpoints -join ', '). Functional route smoke: $(@($EndpointMap.Keys | Sort-Object) -join ', ').")
 $lines.Add("CPU roles: application=$SlotACpuSet, runner=$RunnerCpuSet, collector=$CollectorCpuSet, orchestrator=$OrchestratorCpuSet; auto-selected=$([bool]$AutoSelectCpuRoles).")
@@ -1673,7 +1692,7 @@ $lines.Add("Warmup stability: $PreWarmCycles equal pre-warm cycles plus $MaxWarm
 $lines.Add("Warmup gate: **$(if ($warmupGatePassed) { 'PASS' } else { 'FAIL' })**. Unstable warmup blocks quantitative performance claims even in development-only mode.")
     $lines.Add("Collector evidence: **$(if ($collectorEvidencePassed) { 'PASS' } else { 'FAIL' })**$(if ($IsRustJavaRest) { ' (covered by the dedicated embedded REST protocol gate).' } else { '; the candidate exported exact Web aggregates with the normalized /api/small route.' })")
 $lines.Add("RPS, p99, and startup gates use the median of paired deltas. Non-2xx uses a zero-delta gate for normal cells. The $MaxSaturatedNon2xxDeltaPercentagePoints percentage-point non-inferiority margin applies only when embedded REST heavy-json is explicitly tested at c256+. Baseline and candidate aggregate/peak error rates must also stay at or below $MaxAbsoluteNon2xxPercent%. The worst paired delta remains diagnostic. Steady memory follows the full endpoint/concurrency workload, but sequential variants may need different adaptive warmup counts and do not have guaranteed equal process age. Each sample records warmup rounds and retains smaps and cgroup evidence, plus JVM pools for Servlet MVC. Do not attribute the whole process delta to agent allocations. Per-cell RSS/cgroup maxima remain diagnostics; deterministic agent-owned and exact-source resident maxima are enforced by the separate footprint gates.")
-$lines.Add("Steady memory normalization: $(if ($IsRustJavaRest) { 'equal idle window' } else { 'benchmark-only explicit full GC followed by an equal idle window' }). This removes unrelated GC-phase noise without changing any RPS or p99 measurement. Paired delta: process RSS=$([math]::Round($steadyRssDelta,3)) MiB; cgroup=$([math]::Round($steadyContainerDelta,3)) MiB; threads=$([int]$steadyThreadDelta); gate=$(if ($steadyMemoryPassed) { 'PASS' } else { 'FAIL' }).")
+$lines.Add("Steady memory mode: $SteadyMemoryMode; equal idle window for both variants. Natural mode does not request GC. Post-GC mode is diagnostic only and cannot provide release evidence. Paired delta: process RSS=$([math]::Round($steadyRssDelta,3)) MiB; cgroup=$([math]::Round($steadyContainerDelta,3)) MiB; threads=$([int]$steadyThreadDelta); gate=$(if ($steadyMemoryPassed) { 'PASS' } else { 'FAIL' }).")
 $lines.Add("")
 $lines.Add("| Endpoint | C | RPS off/on med | Paired RPS delta | p99 off/on med ms | Paired p99 delta | RSS paired med/max MiB | cgroup paired med/max MiB | Thread paired med/max | non-2xx off/on agg % | non-2xx off/on peak % | non-2xx delta med/agg/max pp | Host sibling med/max; steal max | Gate |")
 $lines.Add("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
@@ -1685,6 +1704,6 @@ $lines.Add("Overall gate: **$(if ($passedAll) { 'PASS' } else { 'BLOCKED' })**")
 $lines | Set-Content (Join-Path $Results "REPORT.md") -Encoding utf8
 Write-Host "$ApplicationKind gate report: $(Join-Path $Results 'REPORT.md')"
 if ($FailOnGate -and -not $passedAll) {
-    $gateName = if ($DevelopmentQuickMode) { "development quick gate" } else { "production gate" }
+    $gateName = if ($DevelopmentQuickMode) { "development quick gate" } elseif ($SteadyMemoryMode -ne 'natural') { "diagnostic reclaim gate" } else { "production gate" }
     throw "$ApplicationKind $gateName failed."
 }

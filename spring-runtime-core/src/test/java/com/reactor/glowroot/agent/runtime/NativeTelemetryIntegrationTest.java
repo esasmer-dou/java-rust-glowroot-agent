@@ -21,6 +21,39 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class NativeTelemetryIntegrationTest {
 
     @Test
+    void combinedHttpCompletionRequiresExplicitStartupOptIn() {
+        assertFalse(NativeTelemetry.combinedHttpCompletionEnabled(null, null));
+        for (String value : new String[] {"", "false", "0", "1", " true", "invalid"}) {
+            assertFalse(NativeTelemetry.combinedHttpCompletionEnabled(value, "true"));
+            assertFalse(NativeTelemetry.combinedHttpCompletionEnabled(null, value));
+        }
+        assertTrue(NativeTelemetry.combinedHttpCompletionEnabled("true", "false"));
+        assertTrue(NativeTelemetry.combinedHttpCompletionEnabled(null, "true"));
+        assertTrue(NativeTelemetry.combinedHttpCompletionEnabled("TRUE", null));
+    }
+
+    @Test
+    void disabledCombinedCompletionDoesNotProbeAndOptInKeepsOlderNativeFallback() {
+        int[] probes = {0};
+        assertFalse(NativeTelemetry.probeCombinedHttpCompletion(false, () -> probes[0]++));
+        assertEquals(0, probes[0]);
+        assertTrue(NativeTelemetry.probeCombinedHttpCompletion(true, () -> probes[0]++));
+        assertEquals(1, probes[0]);
+        assertFalse(NativeTelemetry.probeCombinedHttpCompletion(true, () -> {
+            probes[0]++;
+            throw new UnsatisfiedLinkError("older ABI 6 binary");
+        }));
+        assertEquals(2, probes[0]);
+    }
+
+    @Test
+    void combinedCompletionProbeDoesNotHideOtherInitializationFailures() {
+        IllegalStateException failure = new IllegalStateException("probe failure");
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> NativeTelemetry.probeCombinedHttpCompletion(true, () -> { throw failure; })));
+    }
+
+    @Test
     void loadsThePackagedPlatformBinaryAndRunsTheBoundedLifecycle() throws Exception {
         ThreadMXBean threadBean = ManagementFactory.getThreadMXBean();
         boolean contentionWasEnabled = threadBean.isThreadContentionMonitoringEnabled();
@@ -106,6 +139,12 @@ class NativeTelemetryIntegrationTest {
                     Thread.currentThread().threadId(),
                     failure.captureThreadId,
                     "Throwable inspection ran on the application test thread");
+
+            DeferredTrackingException httpFailure = new DeferredTrackingException();
+            telemetry.recordHttpCompletion(slot, 500, 100_000, 256, httpFailure);
+            assertTrue(httpFailure.awaitCapture(), "HTTP completion lost the original error");
+            assertNotEquals(Thread.currentThread().threadId(), httpFailure.captureThreadId,
+                    "HTTP Throwable inspection ran on the application test thread");
 
             Path diagnosticDirectory = Files.createTempDirectory("rust-glowroot-live-");
             Path threadDump = diagnosticDirectory.resolve("threads.txt");

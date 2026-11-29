@@ -54,7 +54,12 @@ jobs:
           ./benchmark/test_benchmark_isolation.ps1
           ./benchmark/test_load_runner_contract.ps1
           ./benchmark/test_native_runtime_contract.ps1
+          ./benchmark/test_measurement_contract.ps1
+          ./benchmark/test_owner_analysis.ps1
           ./scripts/test-verify-production-gate.ps1
+
+      - name: Verify external observer contracts
+        run: python3 -m unittest discover -s benchmark -p test_proc_observer.py -v
 
       - name: Build exact-commit Java artifacts
         run: mvn -B -ntp clean install -Dreactor.glowroot.test.operation-api=true -Dreactor.glowroot.test.cached-init=true

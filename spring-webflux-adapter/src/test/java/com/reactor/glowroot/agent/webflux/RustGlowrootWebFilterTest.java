@@ -1,6 +1,7 @@
 package com.reactor.glowroot.agent.webflux;
 
 import com.reactor.glowroot.agent.http.HttpTelemetrySink;
+import com.reactor.glowroot.agent.http.HttpThreadStats;
 import com.reactor.glowroot.agent.runtime.TelemetryConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RustGlowrootWebFilterTest {
 
@@ -43,6 +45,43 @@ class RustGlowrootWebFilterTest {
         assertEquals(List.of("/orders/{id}"), recorder.routes);
         assertEquals(200, recorder.records.getFirst().status());
         assertEquals(0, recorder.records.getFirst().sampleWeight());
+    }
+
+    @Test
+    void keepsExactCountAndSampleWeightAcrossAggregateAndDetailPaths() {
+        FakeRecorder recorder = new FakeRecorder();
+        RustGlowrootWebFilter filter = new RustGlowrootWebFilter(recorder, config(2, 1, 4));
+        for (int i = 0; i < 2; i++) {
+            MockServerWebExchange exchange = exchange("/orders");
+            exchange.getAttributes().put(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/orders");
+            filter.filter(exchange, ignored -> Mono.empty()).block();
+        }
+        assertEquals(List.of("/orders"), recorder.routes);
+        assertEquals(2, recorder.records.size());
+        assertTrue(recorder.records.contains(new Record(200, 0)));
+        assertTrue(recorder.records.contains(new Record(200, 2)));
+        assertEquals(1, recorder.blockedNanos.size());
+    }
+
+    @Test
+    void observesLiveDiagnosticCounterChangesWithoutRecreatingTheFilter() {
+        FakeRecorder recorder = new FakeRecorder();
+        RustGlowrootWebFilter filter = new RustGlowrootWebFilter(recorder, config(1, 1, 4));
+        try {
+            HttpThreadStats.setEnabled(false);
+            filter.filter(exchange("/orders"), ignored -> Mono.empty()).block();
+            HttpThreadStats.setEnabled(true);
+            filter.filter(exchange("/orders"), ignored -> Mono.empty()).block();
+            HttpThreadStats.setEnabled(false);
+            filter.filter(exchange("/orders"), ignored -> Mono.empty()).block();
+
+            assertEquals(3, recorder.records.size());
+            assertEquals(-1L, recorder.blockedNanos.get(0));
+            assertTrue(recorder.blockedNanos.get(1) >= 0L);
+            assertEquals(-1L, recorder.blockedNanos.get(2));
+        } finally {
+            HttpThreadStats.setEnabled(false);
+        }
     }
 
     @Test
@@ -155,6 +194,7 @@ class RustGlowrootWebFilterTest {
     private static final class FakeRecorder implements HttpTelemetrySink {
         private final List<String> routes = new ArrayList<>();
         private final List<Record> records = new ArrayList<>();
+        private final List<Long> blockedNanos = new ArrayList<>();
         private int errors;
 
         @Override
@@ -166,6 +206,14 @@ class RustGlowrootWebFilterTest {
         @Override
         public void recordHttp(int slot, int status, long durationNanos, int sampleWeight) {
             records.add(new Record(status, sampleWeight));
+        }
+
+        @Override
+        public void recordHttpDetail(int slot, int status, long durationNanos, int sampleWeight,
+                String method, String controller, long cpuNanos, long blockedNanos,
+                long waitedNanos, long allocatedBytes, Throwable error) {
+            this.blockedNanos.add(blockedNanos);
+            recordHttpCompletion(slot, status, durationNanos, sampleWeight, error);
         }
 
         @Override

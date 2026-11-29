@@ -154,13 +154,17 @@ jobs:
 
           CURRENT_COMMIT="$(git rev-parse HEAD)"
           NATIVE_REVISION="$(sed -n 's/^source.revision=//p' spring-runtime-core/src/main/resources/native/native-provenance.properties)"
-          jq -e --arg current "$CURRENT_COMMIT" --arg native "$NATIVE_REVISION" '.schema == 1 and .passed == true and
+          jq -e --arg current "$CURRENT_COMMIT" --arg native "$NATIVE_REVISION" '.schema == 2 and .passed == true and
             .current_commit == $current and
             .required_rest_version == "4.7.1" and .required_rest_native_abi == 29 and
             .required_rest_native_revision == $native and
             (.evidence_commit | type == "string" and length == 40) and
             (.evidence_run_id | type == "string" and length > 0) and
             (.runtime_objects | length) == 4 and
+            (.measurement_objects | length) == 7 and
+            all(.measurement_objects[]; .matches == true and
+              (.current_object | type == "string" and length == 40) and
+              .current_object == .evidence_object) and
             all(.runtime_objects[]; .matches == true and
               (.current_object | type == "string" and length == 40) and
               .current_object == .evidence_object)' "$REST_RUNTIME_IDENTITY" >/dev/null
@@ -178,6 +182,8 @@ jobs:
           done
 
           jq -e '.passed == true and .benchmark_classification == "production" and
+            .measurement_schema == 2 and .measurement_contract.steady_memory == "natural" and
+            .measurement_contract.observer == "external_cgroup_proc_smaps_rollup" and
             .release_evidence == true and .application_kind == "spring-boot" and
             .pair_repeats >= 3 and
             .pair_attempts == (.pair_repeats + .invalid_pair_attempts) and
@@ -234,6 +240,8 @@ jobs:
             "$SPRING_SUMMARY" >/dev/null
 
           jq -e --arg native "$NATIVE_REVISION" '.passed == true and .benchmark_classification == "production" and
+            .measurement_schema == 2 and .measurement_contract.steady_memory == "natural" and
+            .measurement_contract.observer == "external_cgroup_proc_smaps_rollup" and
             .release_evidence == true and .application_kind == "rust-java-rest" and
             .required_rest_version == "4.7.1" and .required_rest_native_abi == 29 and
             .required_rest_native_revision == $native and

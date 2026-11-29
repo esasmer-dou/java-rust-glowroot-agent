@@ -52,8 +52,7 @@ public final class BoundedHttpTelemetry {
             int slot = routeSlots.getOrRegister(routeValue, telemetry);
             if (slot == DISABLED_SLOT) return;
             long duration = Math.max(0L, durationNanos);
-            telemetry.recordHttp(slot, normalizedStatus, duration, 0);
-            if (error != null) telemetry.recordError(slot, duration, error);
+            telemetry.recordHttpCompletion(slot, normalizedStatus, duration, 0, error);
         } catch (RuntimeException ignored) {
             // Keep the same fail-open boundary as detailed completion.
         }
@@ -267,8 +266,7 @@ public final class BoundedHttpTelemetry {
                         requestTrace == null ? 0L : requestTrace.dubboErrors(),
                         error);
             } else {
-                telemetry.recordHttp(slot, normalizedStatus, boundedDuration, sampleWeight);
-                if (error != null) telemetry.recordError(slot, boundedDuration, error);
+                telemetry.recordHttpCompletion(slot, normalizedStatus, boundedDuration, sampleWeight, error);
             }
         } catch (RuntimeException ignored) {
             // Telemetry must never alter the application response during shutdown or native failure.

@@ -31,7 +31,7 @@ class HttpThreadStatsLifecycleTest {
             assertEquals(5, start.length);
             assertSame(start, HttpThreadStats.finish(start));
             HttpThreadStats.setEnabled(false);
-            assertNull(HttpThreadStats.begin(false));
+            assertNull(HttpThreadStats.begin(true));
             assertEquals(-1L, HttpThreadStats.finish(start)[0]);
             HttpThreadStats.setEnabled(true);
             assertNotNull(HttpThreadStats.begin(true));
@@ -42,6 +42,7 @@ class HttpThreadStatsLifecycleTest {
         public static void main(String[] args) {
             HttpThreadStats.setEnabled(false);
             if (HttpThreadStats.begin(false) != null) throw new AssertionError("micro snapshot");
+            if (HttpThreadStats.begin(true) != null) throw new AssertionError("stale diagnostic flag");
             HttpThreadStats.finish(null);
             HttpThreadStats.setEnabled(false);
         }
