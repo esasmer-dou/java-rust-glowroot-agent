@@ -30,8 +30,9 @@ public class RustGlowrootSpringAutoConfiguration {
             value = NativeTelemetry.class,
             name = "rustGlowrootFilterRegistration")
     NativeTelemetry rustGlowrootNativeTelemetry(Environment environment) {
+        EnvironmentPropertyResolver resolver = new EnvironmentPropertyResolver(environment);
         NativeTelemetry telemetry = NativeTelemetry.prepare(
-                TelemetryConfig.from(environment::getProperty), environment::getProperty);
+                TelemetryConfig.from(resolver), resolver);
         telemetry.setProviderObservationEnabled(environment.getProperty(
                 "reactor.glowroot.dubbo.provider.enabled", Boolean.class, true));
         return telemetry;
@@ -41,6 +42,33 @@ public class RustGlowrootSpringAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(name = "rustGlowrootNativeActivation")
     SmartInitializingSingleton rustGlowrootNativeActivation(NativeTelemetry telemetry) {
-        return telemetry::activate;
+        return new TelemetryActivator(telemetry);
+    }
+
+    private static final class EnvironmentPropertyResolver
+            implements java.util.function.Function<String, String> {
+        private final Environment environment;
+
+        private EnvironmentPropertyResolver(Environment environment) {
+            this.environment = environment;
+        }
+
+        @Override
+        public String apply(String key) {
+            return environment.getProperty(key);
+        }
+    }
+
+    private static final class TelemetryActivator implements SmartInitializingSingleton {
+        private final NativeTelemetry telemetry;
+
+        private TelemetryActivator(NativeTelemetry telemetry) {
+            this.telemetry = telemetry;
+        }
+
+        @Override
+        public void afterSingletonsInstantiated() {
+            telemetry.activate();
+        }
     }
 }

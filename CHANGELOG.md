@@ -8,8 +8,10 @@ All notable changes to this project are recorded here.
   and a flat operation registry, delivering +190.08% RPS and -85.44% p99 on diagnostic telemetry
   workloads and -23.9% OpenJ9 JIT code size / -40.98 MiB startup peak RSS on micro workloads.
 - Synchronized packaged standalone `linux-x64` (`glibc >= 2.17`) and `windows-x64` native exporters
-  from `rust-spring` `v4.14.0` (`c2db915`).
-- Aligned runtime and qualification contracts with `rust-java-rest` `4.14.0` and `java-rust-cache` `0.14.0`;
+  from `rust-spring` `v4.14.1` (`25145a5`), shrinking the standalone native binary footprint (-215 KiB Linux / -245 KiB Windows),
+  reclaiming transient exporter heap pages after startup and periodic export intervals, and reducing
+  Java startup class/allocation footprint (`RouteRegistry` compact growth, static auto-config adapters).
+- Aligned runtime and qualification contracts with `rust-java-rest` `4.14.1` and `java-rust-cache` `0.14.1`;
   Glowroot native ABI remains `6`.
 
 ## [0.7.1] - 2026-10-29

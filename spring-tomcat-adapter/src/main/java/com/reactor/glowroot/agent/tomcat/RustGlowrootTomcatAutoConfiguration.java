@@ -41,12 +41,26 @@ public class RustGlowrootTomcatAutoConfiguration {
         BoundedHttpTelemetry http = new BoundedHttpTelemetry(
                 telemetry,
                 telemetry.configuration());
-        return factory -> factory.addContextValves(new RustGlowrootTomcatValve(http));
+        return new TomcatValveCustomizer(http);
     }
 
     @Bean(name = "rustGlowrootHttpTelemetryAdapter")
     @ConditionalOnMissingBean(HttpTelemetryAdapter.class)
     HttpTelemetryAdapter rustGlowrootTomcatTelemetryAdapter() {
         return new HttpTelemetryAdapter("tomcat-valve");
+    }
+
+    private static final class TomcatValveCustomizer
+            implements WebServerFactoryCustomizer<TomcatServletWebServerFactory> {
+        private final BoundedHttpTelemetry http;
+
+        private TomcatValveCustomizer(BoundedHttpTelemetry http) {
+            this.http = http;
+        }
+
+        @Override
+        public void customize(TomcatServletWebServerFactory factory) {
+            factory.addContextValves(new RustGlowrootTomcatValve(http));
+        }
     }
 }
