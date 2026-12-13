@@ -191,12 +191,12 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
                 }
                 profileGeneration++;
                 awaitProfileRelease(transitionId, config.profileReleaseTimeoutMs());
-                System.err.println(
-                        "Java-Rust Glowroot native telemetry active: abi=" + abi
-                                + ", profile=" + config.profile().propertyValue()
-                                + ", application=" + config.applicationName()
-                                + ", http_completion=" + (completionSupported ? "combined" : "legacy")
-                );
+                StringBuilder banner = new StringBuilder(128);
+                banner.append("Java-Rust Glowroot native telemetry active: abi=").append(abi)
+                        .append(", profile=").append(config.profile().propertyValue())
+                        .append(", application=").append(config.applicationName())
+                        .append(", http_completion=").append(completionSupported ? "combined" : "legacy");
+                System.err.println(banner.toString());
             }
             references++;
             started = true;

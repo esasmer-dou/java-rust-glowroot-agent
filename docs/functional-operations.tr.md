@@ -46,7 +46,7 @@ Agent açıkken ek verinin maliyeti vardır. Seçtiğiniz profili ölçün.
 ## Cache Writer Yaşam Döngüsü
 
 Writer'a `com.reactor:java-rust-glowroot-cache-adapter:0.8.0` ekleyin.
-Uygulama `java-rust-cache:0.14.1` bağımlılığını açıkça kullanmaya devam eder.
+Uygulama `java-rust-cache:0.14.2` bağımlılığını açıkça kullanmaya devam eder.
 Normal HTTP uygulaması bu adaptörü kendiliğinden almaz.
 
 ```java
@@ -70,7 +70,7 @@ Paket adında Spring bulunur. Ancak bu açık API Spring veya HTTP sunucusu baş
 Filtre zinciri açık normal Apache Dubbo `ServiceConfig` provider'da aynı yaşam döngüsünü açın.
 `java-rust-glowroot-spring-dubbo-adapter:0.8.0` paketini ekleyin. SPI adaptörü işlemin tamamlanmasını izler.
 Minimal provider sample ise SPI filtrelerini bilinçli olarak atlar. Bu sample için `full-provider,glowroot`
-profillerini ve `java-rust-dubbo:0.14.1` bağlantısını kullanın. Yalnız seçilen işlemler başlangıçta izlemeye
+profillerini ve `java-rust-dubbo:0.14.2` bağlantısını kullanın. Yalnız seçilen işlemler başlangıçta izlemeye
 alınır. Tüm Apache filtre zinciri açılmaz. İki kullanımda da Spring gerekmez.
 
 İlk ayar olarak `REACTOR_GLOWROOT_PROFILE=micro` kullanın.
