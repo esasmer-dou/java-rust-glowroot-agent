@@ -48,7 +48,7 @@ Extra data still has a cost when enabled. Measure the chosen profile.
 ## Cache Writer Lifecycle
 
 Add `com.reactor:java-rust-glowroot-cache-adapter:0.8.0` only to a writer that needs telemetry.
-The application still adds `java-rust-cache:0.14.0` explicitly. The adapter does not pull Redis into HTTP-only applications.
+The application still adds `java-rust-cache:0.14.1` explicitly. The adapter does not pull Redis into HTTP-only applications.
 
 ```java
 import com.reactor.glowroot.agent.cache.ProjectionTelemetry;
@@ -68,6 +68,6 @@ Start with `REACTOR_GLOWROOT_PROFILE=micro`. No payload, key value, SQL value or
 For a normal Apache Dubbo `ServiceConfig` provider with its filter chain enabled, start the same
 standalone lifecycle and add `java-rust-glowroot-spring-dubbo-adapter:0.8.0`. Its SPI observes completion.
 The minimal provider sample deliberately bypasses SPI filters. Use its `full-provider,glowroot`
-profiles and the `java-rust-dubbo:0.14.0` dispatcher hook instead. It decorates selected dispatchers at
+profiles and the `java-rust-dubbo:0.14.1` dispatcher hook instead. It decorates selected dispatchers at
 startup and does not restore the full Apache filter chain. Spring is not required in either case.
 Keep both libraries out of applications that do not need those adapters.

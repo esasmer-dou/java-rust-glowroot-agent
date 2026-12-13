@@ -334,19 +334,20 @@ public final class BoundedHttpTelemetry {
 
     private static final class RouteRegistry {
         private final int maxNamedRoutes;
-        private final int mask;
+        private final int maxCapacity;
         private volatile RouteTable table;
         private volatile int overflowSlot = DISABLED_SLOT;
         private volatile boolean overflowRegistrationAttempted;
 
         private RouteRegistry(int maxRoutes) {
-            int capacity = 2;
-            while (capacity < maxRoutes * 2) capacity <<= 1;
+            int maxCap = 2;
+            while (maxCap < maxRoutes * 2) maxCap <<= 1;
+            int initialCap = Math.min(16, maxCap);
             // Reserve one bounded slot for overflow so route-cardinality pressure never makes
             // completed requests disappear silently from Glowroot transaction aggregates.
             this.maxNamedRoutes = maxRoutes - 1;
-            this.mask = capacity - 1;
-            this.table = new RouteTable(new String[capacity], new int[capacity], 0);
+            this.maxCapacity = maxCap;
+            this.table = new RouteTable(new String[initialCap], new int[initialCap], 0);
         }
 
         private int getOrRegister(String route, HttpTelemetrySink telemetry) {
@@ -357,7 +358,8 @@ public final class BoundedHttpTelemetry {
             return register(route, telemetry);
         }
 
-        private int find(RouteTable snapshot, String route) {
+        private static int find(RouteTable snapshot, String route) {
+            int mask = snapshot.mask;
             int index = spreadHash(route) & mask;
             String registeredRoute;
             while ((registeredRoute = snapshot.routes[index]) != null) {
@@ -375,19 +377,39 @@ public final class BoundedHttpTelemetry {
             if (registered != DISABLED_SLOT) return registered;
             if (snapshot.size >= maxNamedRoutes) return registerOverflow(telemetry);
 
-            int index = spreadHash(route) & mask;
-            while (snapshot.routes[index] != null) {
-                index = (index + 1) & mask;
-            }
             int slot = telemetry.registerHttpRoute("", route);
             if (slot == DISABLED_SLOT) return DISABLED_SLOT;
             // Registration is bounded to at most 63 named routes. Publish one complete snapshot;
             // steady HTTP lookup needs only one volatile read and plain immutable array access.
-            String[] routes = snapshot.routes.clone();
-            int[] slots = snapshot.slots.clone();
+            int nextSize = snapshot.size + 1;
+            String[] routes;
+            int[] slots;
+            if (nextSize * 2 > snapshot.routes.length && snapshot.routes.length < maxCapacity) {
+                int newCap = Math.min(snapshot.routes.length << 1, maxCapacity);
+                int newMask = newCap - 1;
+                routes = new String[newCap];
+                slots = new int[newCap];
+                for (int i = 0; i < snapshot.routes.length; i++) {
+                    String existing = snapshot.routes[i];
+                    if (existing != null) {
+                        int idx = spreadHash(existing) & newMask;
+                        while (routes[idx] != null) idx = (idx + 1) & newMask;
+                        routes[idx] = existing;
+                        slots[idx] = snapshot.slots[i];
+                    }
+                }
+            } else {
+                routes = snapshot.routes.clone();
+                slots = snapshot.slots.clone();
+            }
+            int mask = routes.length - 1;
+            int index = spreadHash(route) & mask;
+            while (routes[index] != null) {
+                index = (index + 1) & mask;
+            }
             slots[index] = slot;
             routes[index] = route;
-            table = new RouteTable(routes, slots, snapshot.size + 1);
+            table = new RouteTable(routes, slots, nextSize);
             return slot;
         }
 
@@ -417,11 +439,13 @@ public final class BoundedHttpTelemetry {
         private static final class RouteTable {
             final String[] routes;
             final int[] slots;
+            final int mask;
             final int size;
 
             RouteTable(String[] routes, int[] slots, int size) {
                 this.routes = routes;
                 this.slots = slots;
+                this.mask = routes.length - 1;
                 this.size = size;
             }
         }

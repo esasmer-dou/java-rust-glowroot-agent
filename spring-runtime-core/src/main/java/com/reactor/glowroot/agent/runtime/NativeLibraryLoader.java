@@ -20,12 +20,13 @@ final class NativeLibraryLoader {
     private static final String PATH_PROPERTY = "reactor.glowroot.native.path";
     private static final String EXTRACT_PROPERTY = "reactor.glowroot.native.extract-dir";
     private static final String EXTRACT_ENV = "REACTOR_GLOWROOT_NATIVE_EXTRACT_DIR";
+    private static final Function<String, String> DEFAULT_PROPERTIES = new DefaultProperties();
     private static boolean loaded;
 
     private NativeLibraryLoader() {}
 
     static synchronized void load() {
-        load(key -> configured(key, key.toUpperCase(Locale.ROOT).replace('.', '_').replace('-', '_')));
+        load(DEFAULT_PROPERTIES);
     }
 
     static synchronized void load(Function<String, String> properties) {
@@ -109,7 +110,7 @@ final class NativeLibraryLoader {
         try {
             MessageDigest digest = digest();
             try (InputStream input = resource(resource); OutputStream output = Files.newOutputStream(temporary)) {
-                byte[] buffer = new byte[16 * 1024];
+                byte[] buffer = new byte[8 * 1024];
                 int read;
                 while ((read = input.read(buffer)) >= 0) {
                     if (read == 0) continue;
@@ -209,22 +210,29 @@ final class NativeLibraryLoader {
         return connection.getInputStream();
     }
 
-    private static InputStream resource(String name) {
-        InputStream input = NativeLibraryLoader.class.getClassLoader().getResourceAsStream(name);
-        if (input == null) throw new IllegalStateException("Missing packaged resource: " + name);
-        return input;
+    private static InputStream resource(String name) throws IOException {
+        java.net.URL url = NativeLibraryLoader.class.getClassLoader().getResource(name);
+        if (url == null) throw new IllegalStateException("Missing packaged resource: " + name);
+        return openProvenance(url);
     }
 
     private static String sha256(Path path) throws IOException {
         MessageDigest digest = digest();
         try (InputStream input = Files.newInputStream(path)) {
-            byte[] buffer = new byte[16 * 1024];
+            byte[] buffer = new byte[8 * 1024];
             int read;
             while ((read = input.read(buffer)) >= 0) {
                 if (read > 0) digest.update(buffer, 0, read);
             }
         }
         return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static final class DefaultProperties implements Function<String, String> {
+        @Override
+        public String apply(String key) {
+            return configured(key, key.toUpperCase(Locale.ROOT).replace('.', '_').replace('-', '_'));
+        }
     }
 
     private static MessageDigest digest() {

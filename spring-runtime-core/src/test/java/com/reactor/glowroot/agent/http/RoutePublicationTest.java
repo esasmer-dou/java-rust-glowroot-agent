@@ -57,6 +57,26 @@ class RoutePublicationTest {
         assertEquals(2, attempts.get());
     }
 
+    @Test void compactRouteTableGrowsUpToMaxRoutesAndOverflowsCleanly() {
+        var sink = new Recorder();
+        var max64 = new TelemetryConfig("http://127.0.0.1:1", "test", "test", "localhost",
+                "21", "OpenJ9", "test", 1L, 1L, 60_000, 100, 100, 500, 256, 0, 64, 16_384);
+        var http = new BoundedHttpTelemetry(sink, max64);
+        for (int i = 0; i < 63; i++) {
+            http.recordAggregate("/api/route-" + i, 200, i, null);
+        }
+        // Re-hitting all 63 routes must not re-register any route.
+        for (int i = 0; i < 63; i++) {
+            http.recordAggregate("/api/route-" + i, 200, i, null);
+        }
+        // Extra distinct routes map to the single overflow slot.
+        http.recordAggregate("/api/overflow-1", 200, 1, null);
+        http.recordAggregate("/api/overflow-2", 200, 1, null);
+        assertEquals(64, sink.registrations.get());
+        assertEquals(128, sink.records.size());
+        assertTrue(sink.slots.containsKey(BoundedHttpTelemetry.ROUTE_LIMIT_EXCEEDED));
+    }
+
     private static TelemetryConfig config() {
         return new TelemetryConfig("http://127.0.0.1:1", "test", "test", "localhost",
                 "21", "OpenJ9", "test", 1L, 1L, 60_000, 100, 100, 500, 256, 0, 8, 16_384);

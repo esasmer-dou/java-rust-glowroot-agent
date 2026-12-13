@@ -16,7 +16,7 @@ Uygulamanıza Byte Buddy, ASM, Java gRPC veya Netty eklemeden kesin HTTP metrikl
 
 | Çalışma Ortamı | Eklenecek Bağımlılık | Native Motor |
 | --- | --- | --- |
-| **Rust-Java REST (`4.14.0`)** | Yerleşik — ek starter gerekmez | Framework'ün `librust_hyper` kütüphanesi |
+| **Rust-Java REST (`4.14.1`)** | Yerleşik — ek starter gerekmez | Framework'ün `librust_hyper` kütüphanesi |
 | **Spring Boot 3 (MVC)** | `java-rust-glowroot-spring-boot-starter:0.8.0` | Bağımsız native exporter |
 | **Spring Boot 3 (WebFlux)** | `java-rust-glowroot-spring-webflux-adapter:0.8.0` | Bağımsız native exporter |
 | **Spring Boot 3 (Web'siz / Scheduler)** | `java-rust-glowroot-spring-runtime:0.8.0` | Bağımsız native exporter |

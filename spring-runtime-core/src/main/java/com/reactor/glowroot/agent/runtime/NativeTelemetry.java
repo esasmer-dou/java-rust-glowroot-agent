@@ -147,8 +147,8 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
             }
             boolean firstReference = references == 0;
             if (firstReference) {
-                completionSupported = probeCombinedHttpCompletion(COMBINED_HTTP_COMPLETION_ENABLED,
-                        () -> nativeRecordHttpCompletion(-1, 200, 0, 0, null));
+                completionSupported = COMBINED_HTTP_COMPLETION_ENABLED
+                        && probeCombinedHttpCompletion(true, new CombinedHttpCompletionProbe());
                 try { operationsSupported = nativeOperationApiVersion() >= 1; }
                 catch (UnsatisfiedLinkError olderNative) { operationsSupported = false; }
                 if (!operationsSupported) System.err.println("Java-Rust Glowroot: native operation API "
@@ -706,5 +706,12 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
     private static native long nativeRequestDiagnostic(int kind, String path);
 
     private static native String nativeDiagnosticsJson();
+
+    private static final class CombinedHttpCompletionProbe implements Runnable {
+        @Override
+        public void run() {
+            nativeRecordHttpCompletion(-1, 200, 0, 0, null);
+        }
+    }
 
 }

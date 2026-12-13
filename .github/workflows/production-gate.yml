@@ -101,6 +101,7 @@ jobs:
         with:
           distribution: semeru
           java-version: "21"
+          cache: maven
 
       - name: Verify dedicated native Linux runner
         shell: pwsh
@@ -175,7 +176,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: esasmer-dou/rust-java-rest
-          ref: 3623ff0601fd55700c4199af9987ce089963b282
+          ref: e54ca47648175ae58311fc57be113d6a02fc29a1
           path: rust-java-rest
 
       - name: Check out pinned Glowroot wire contract
@@ -190,6 +191,8 @@ jobs:
         with:
           distribution: semeru
           java-version: "21"
+          cache: maven
+          cache-dependency-path: java-rust-glowroot-agent/pom.xml
 
       - name: Verify dedicated native Linux runner
         shell: pwsh
@@ -216,7 +219,7 @@ jobs:
           }
           ./benchmark/spring_boot_gate.ps1 `
             -ApplicationKind rust-java-rest `
-            -RequiredRestVersion "4.14.0" `
+            -RequiredRestVersion "4.14.1" `
             -RequiredRestNativeAbi 29 `
             -RequiredRestNativeRevision ((ConvertFrom-StringData (Get-Content spring-runtime-core/src/main/resources/native/native-provenance.properties -Raw)).'source.revision') `
             -PairRepeats 6 `
@@ -333,14 +336,14 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: esasmer-dou/rust-java-rest
-          ref: 3623ff0601fd55700c4199af9987ce089963b282
+          ref: e54ca47648175ae58311fc57be113d6a02fc29a1
           path: framework
 
       - name: Check out coordinated cache runtime
         uses: actions/checkout@v5
         with:
           repository: esasmer-dou/java-rust-cache
-          ref: d3eba07d5964c083156b2638080944b7611b3ed6
+          ref: db29ed3d6cba658817e8205fb2c0a6fee71ce863
           path: cache-runtime
 
       - name: Set up Semeru OpenJ9 21
@@ -348,6 +351,7 @@ jobs:
         with:
           distribution: semeru
           java-version: "21"
+          cache: maven
 
       - name: Install optional adapter compile contracts
         uses: ./.github/actions/native-dubbo-build-contract

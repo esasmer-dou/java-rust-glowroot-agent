@@ -67,10 +67,19 @@ public class RustGlowrootMvcAutoConfiguration {
             ObjectProvider<RustGlowrootMvcEnricher> enricher,
             NativeTelemetry telemetry,
             Environment environment) {
-        return createConfigurer(
+        TelemetryConfig config = telemetry.configuration();
+        boolean detailEnabled = isDetailEnabled(config);
+        RustGlowrootMvcEnricher resolvedEnricher = null;
+        if (detailEnabled) {
+            resolvedEnricher = enricher.getIfAvailable();
+            if (resolvedEnricher == null) {
+                resolvedEnricher = new RustGlowrootMvcEnricher(telemetry);
+            }
+        }
+        return new TelemetryWebMvcConfigurer(
                 interceptor.getIfAvailable(),
-                () -> enricher.getIfAvailable(() -> new RustGlowrootMvcEnricher(telemetry)),
-                telemetry.configuration(),
+                resolvedEnricher,
+                detailEnabled,
                 resolveInterceptorOrder(environment));
     }
 
@@ -79,13 +88,17 @@ public class RustGlowrootMvcAutoConfiguration {
             Supplier<RustGlowrootMvcEnricher> enricher,
             TelemetryConfig config,
             int order) {
-        boolean detailEnabled = config.traceCapacity() > 0
-                || (config.profile().errorDetailsEnabled() && config.errorTraceCapacity() > 0);
+        boolean detailEnabled = isDetailEnabled(config);
         return new TelemetryWebMvcConfigurer(
                 interceptor,
                 detailEnabled ? enricher.get() : null,
                 detailEnabled,
                 order);
+    }
+
+    private static boolean isDetailEnabled(TelemetryConfig config) {
+        return config.traceCapacity() > 0
+                || (config.profile().errorDetailsEnabled() && config.errorTraceCapacity() > 0);
     }
 
     private static int resolveInterceptorOrder(Environment environment) {
@@ -99,11 +112,22 @@ public class RustGlowrootMvcAutoConfiguration {
         return order == null ? Integer.MIN_VALUE + 100 : order;
     }
 
-    private record TelemetryWebMvcConfigurer(
-            RustGlowrootInterceptor interceptor,
-            RustGlowrootMvcEnricher enricher,
-            boolean detailEnabled,
-            int order) implements WebMvcConfigurer {
+    private static final class TelemetryWebMvcConfigurer implements WebMvcConfigurer {
+        private final RustGlowrootInterceptor interceptor;
+        private final RustGlowrootMvcEnricher enricher;
+        private final boolean detailEnabled;
+        private final int order;
+
+        private TelemetryWebMvcConfigurer(
+                RustGlowrootInterceptor interceptor,
+                RustGlowrootMvcEnricher enricher,
+                boolean detailEnabled,
+                int order) {
+            this.interceptor = interceptor;
+            this.enricher = enricher;
+            this.detailEnabled = detailEnabled;
+            this.order = order;
+        }
 
         @Override
         public void addInterceptors(InterceptorRegistry registry) {
