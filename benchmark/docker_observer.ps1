@@ -12,9 +12,10 @@ function Start-ReactorObserver([string] $Target) {
     $name = "$Target-observer"
     $directory = Join-Path $Results ("observer-$Target-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $directory | Out-Null
+    if ($IsLinux) { & chmod 0777 $directory }
     $ObserverDirectories[$Target] = $directory
     $args = @('run', '-d', '--name', $name, '--network', 'none', '--pid', "container:$Target",
-        '--memory', '64m', '--cpus', '0.25', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+        '--memory', '64m', '--cpus', '0.25', '--cap-drop', 'ALL', '--cap-add', 'SYS_PTRACE', '--security-opt', 'no-new-privileges',
         '--mount', "type=bind,src=$ScriptDir,dst=/observer,readonly",
         '--mount', "type=bind,src=$directory,dst=/evidence", '--entrypoint', 'python3')
     if ($OrchestratorCpuSet) { $args += @('--cpuset-cpus', $OrchestratorCpuSet) }
@@ -24,7 +25,15 @@ function Start-ReactorObserver([string] $Target) {
     $deadline = [datetime]::UtcNow.AddSeconds(20)
     while (-not (Test-Path (Join-Path $directory 'latest.json'))) {
         if (Test-Path (Join-Path $directory 'observer-error.json')) { throw (Get-Content -Raw (Join-Path $directory 'observer-error.json')) }
-        if ([datetime]::UtcNow -ge $deadline) { throw "Observer did not start: $name" }
+        $running = (& docker inspect -f '{{.State.Running}}' $name 2>$null) -join ''
+        if ($running -eq 'false') {
+            $logs = (& docker logs $name 2>&1) -join "`n"
+            throw "Observer exited before first sample ($name): $logs"
+        }
+        if ([datetime]::UtcNow -ge $deadline) {
+            $logs = (& docker logs $name 2>&1) -join "`n"
+            throw "Observer did not start: $name`n$logs"
+        }
         Start-Sleep -Milliseconds 200
     }
     [void](Get-ReactorObserverSample $Target)
