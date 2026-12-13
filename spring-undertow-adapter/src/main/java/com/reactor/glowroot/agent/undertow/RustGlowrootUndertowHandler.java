@@ -49,8 +49,6 @@ final class RustGlowrootUndertowHandler implements HttpHandler {
             Throwable error = exchange.getAttachment(FAILURE);
             int status = exchange.getStatusCode();
             if (error != null && status < 500) status = 500;
-            int observation = telemetry.observation(status);
-            if (observation == 0) return;
 
             ServletRequestContext context = exchange.getAttachment(ServletRequestContext.ATTACHMENT_KEY);
             ServletRequest request = context == null ? null : context.getServletRequest();
@@ -67,19 +65,19 @@ final class RustGlowrootUndertowHandler implements HttpHandler {
             long durationNanos = startedAtNanos <= 0L
                     ? 0L
                     : Math.max(0L, System.nanoTime() - startedAtNanos);
-                Object threadStatsStart = request == null
-                        ? null
-                        : request.getAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
-                Object requestTraceValue = request == null
-                        ? null
-                        : request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
-                if (request != null) {
-                    request.removeAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
-                    request.removeAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
-                }
+            Object route = request == null ? null : request.getAttribute(ROUTE_ATTRIBUTE);
+            if (telemetry.aggregateOnly() || request == null) {
+                telemetry.recordAggregate(route, status, durationNanos, error);
+                return;
+            }
+            int observation = telemetry.observation(status);
+            if (observation == 0) return;
+            Object threadStatsStart = request.getAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
+            Object requestTraceValue = request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
+            request.removeAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
+            request.removeAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
             if (!telemetry.shouldRecord(observation, status, durationNanos, error)) return;
             boolean detail = telemetry.shouldRecordDetail(observation, status, durationNanos, error);
-            Object route = request == null ? null : request.getAttribute(ROUTE_ATTRIBUTE);
             telemetry.record(
                     observation,
                     detail ? exchange.getRequestMethod().toString() : "",
@@ -87,8 +85,7 @@ final class RustGlowrootUndertowHandler implements HttpHandler {
                     status,
                     durationNanos,
                     error,
-                    detail && request != null
-                            ? request.getAttribute(HttpTraceMetadata.CONTROLLER_ATTRIBUTE) : null,
+                    detail ? request.getAttribute(HttpTraceMetadata.CONTROLLER_ATTRIBUTE) : null,
                     detail ? HttpThreadStats.finish(threadStatsStart) : null,
                     detail && requestTraceValue instanceof HttpRequestTraceState state ? state : null);
         } finally {

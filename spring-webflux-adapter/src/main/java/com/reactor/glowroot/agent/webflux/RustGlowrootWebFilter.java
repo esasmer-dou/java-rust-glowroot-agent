@@ -54,30 +54,33 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-        int flags = telemetry.beginObservation();
-        long startedAtNanos = flags == 0 ? 0L : System.nanoTime();
-        long[] threadStatsStart = HttpThreadStats.beginIfActive();
+        boolean aggregateOnly = telemetry.aggregateOnly();
+        int flags = aggregateOnly ? 0 : telemetry.beginObservation();
+        long startedAtNanos = (aggregateOnly || flags != 0) ? System.nanoTime() : 0L;
+        long[] threadStatsStart = aggregateOnly ? null : HttpThreadStats.beginIfActive(telemetry.isSampled(flags));
         try {
             return new ObservedMono(
                     chain.filter(exchange),
                     exchange,
+                    aggregateOnly,
                     flags,
                     startedAtNanos,
                     threadStatsStart);
         } catch (RuntimeException | Error error) {
-            completeFailOpen(exchange, flags, startedAtNanos, threadStatsStart, error);
+            completeFailOpen(exchange, aggregateOnly, flags, startedAtNanos, threadStatsStart, error);
             throw error;
         }
     }
 
     private void completeFailOpen(
             ServerWebExchange exchange,
+            boolean aggregateOnly,
             int flags,
             long startedAtNanos,
             Object threadStatsStart,
             Throwable error) {
         try {
-            complete(exchange, flags, startedAtNanos, threadStatsStart, error);
+            complete(exchange, aggregateOnly, flags, startedAtNanos, threadStatsStart, error);
         } catch (RuntimeException | LinkageError ignored) {
             // Native telemetry failures must not alter the application signal.
         }
@@ -85,6 +88,7 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
 
     private void complete(
             ServerWebExchange exchange,
+            boolean aggregateOnly,
             int flags,
             long startedAtNanos,
             Object threadStatsStart,
@@ -94,6 +98,14 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
         long durationNanos = startedAtNanos == 0L
                 ? 0L
                 : Math.max(0L, System.nanoTime() - startedAtNanos);
+        if (aggregateOnly) {
+            telemetry.recordAggregate(
+                    exchange.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE),
+                    status,
+                    durationNanos,
+                    error);
+            return;
+        }
         if (!telemetry.shouldRecord(flags, status, durationNanos, error)) return;
         boolean detail = telemetry.shouldRecordDetail(flags, status, durationNanos, error);
         telemetry.record(
@@ -107,29 +119,67 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
                 detail ? HttpThreadStats.finish(threadStatsStart) : null);
     }
 
-    private final class ObservedMono extends Mono<Void> {
+    private final class ObservedMono extends Mono<Void> implements CoreSubscriber<Void> {
         private final Mono<Void> source;
         private final ServerWebExchange exchange;
+        private final boolean aggregateOnly;
         private final int flags;
         private final long startedAtNanos;
         private final Object threadStatsStart;
+        private CoreSubscriber<? super Void> actual;
 
         private ObservedMono(
                 Mono<Void> source,
                 ServerWebExchange exchange,
+                boolean aggregateOnly,
                 int flags,
                 long startedAtNanos,
                 Object threadStatsStart) {
             this.source = source;
             this.exchange = exchange;
+            this.aggregateOnly = aggregateOnly;
             this.flags = flags;
             this.startedAtNanos = startedAtNanos;
             this.threadStatsStart = threadStatsStart;
         }
 
         @Override
-        public void subscribe(CoreSubscriber<? super Void> actual) {
-            source.subscribe(new CompletionSubscriber(actual, this));
+        public void subscribe(CoreSubscriber<? super Void> subscriber) {
+            // Normal WebFlux request Monos are subscribed once; reuse ObservedMono as the subscriber
+            // to eliminate a second per-request wrapper allocation.
+            if (this.actual == null) {
+                this.actual = subscriber;
+                source.subscribe(this);
+                return;
+            }
+            source.subscribe(new CompletionSubscriber(subscriber, this));
+        }
+
+        @Override
+        public Context currentContext() {
+            return actual.currentContext();
+        }
+
+        @Override
+        public void onSubscribe(Subscription subscription) {
+            actual.onSubscribe(subscription);
+        }
+
+        @Override
+        public void onNext(Void ignored) {
+            actual.onNext(ignored);
+        }
+
+        @Override
+        public void onError(Throwable error) {
+            actual.onError(error);
+            completeFailOpen(exchange, aggregateOnly, flags, startedAtNanos, threadStatsStart, error);
+        }
+
+        @Override
+        public void onComplete() {
+            actual.onComplete();
+            completeFailOpen(exchange, aggregateOnly, flags, startedAtNanos, threadStatsStart, null);
         }
     }
 
@@ -174,6 +224,7 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
         private void completeAfterSignal(ObservedMono observation, Throwable error) {
             completeFailOpen(
                     observation.exchange,
+                    observation.aggregateOnly,
                     observation.flags,
                     observation.startedAtNanos,
                     observation.threadStatsStart,
