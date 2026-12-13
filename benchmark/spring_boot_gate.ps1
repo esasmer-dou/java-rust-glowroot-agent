@@ -353,7 +353,7 @@ function Start-LoadRunner {
     Invoke-Checked docker @('cp', (Join-Path $ScriptDir 'wrk_metrics.lua'), "${LoadRunner}:/tmp/wrk_metrics.lua") $ProjectRoot | Out-Null
     # Some wrk builds print a version followed by usage and return 1 without a URL.
     $version = (& docker exec $LoadRunner wrk --version 2>&1) -join "`n"
-    if ($version -notmatch '(?m)^wrk\s+\d+\.') { throw "Cannot identify wrk binary: $version" }
+    if ($version -notmatch '(?m)^wrk\s+(?:\d+\.|\[)') { throw "Cannot identify wrk binary: $version" }
     $version | Set-Content (Join-Path $Results 'wrk-version.txt') -Encoding utf8
 }
 
