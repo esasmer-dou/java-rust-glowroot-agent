@@ -175,7 +175,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: esasmer-dou/rust-java-rest
-          ref: 9b45b6cb9aad7851b1d2e10542e0c46035cf5bb8
+          ref: 3623ff0601fd55700c4199af9987ce089963b282
           path: rust-java-rest
 
       - name: Check out pinned Glowroot wire contract
@@ -216,7 +216,7 @@ jobs:
           }
           ./benchmark/spring_boot_gate.ps1 `
             -ApplicationKind rust-java-rest `
-            -RequiredRestVersion "4.7.1" `
+            -RequiredRestVersion "4.14.0" `
             -RequiredRestNativeAbi 29 `
             -RequiredRestNativeRevision ((ConvertFrom-StringData (Get-Content spring-runtime-core/src/main/resources/native/native-provenance.properties -Raw)).'source.revision') `
             -PairRepeats 6 `
@@ -333,14 +333,14 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: esasmer-dou/rust-java-rest
-          ref: 9b45b6cb9aad7851b1d2e10542e0c46035cf5bb8
+          ref: 3623ff0601fd55700c4199af9987ce089963b282
           path: framework
 
       - name: Check out coordinated cache runtime
         uses: actions/checkout@v5
         with:
           repository: esasmer-dou/java-rust-cache
-          ref: 81c53c5bb911438d01c01d42296dce05208b78f1
+          ref: d3eba07d5964c083156b2638080944b7611b3ed6
           path: cache-runtime
 
       - name: Set up Semeru OpenJ9 21

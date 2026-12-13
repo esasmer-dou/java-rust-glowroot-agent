@@ -7,7 +7,7 @@ runs:
       uses: actions/checkout@v5
       with:
         repository: esasmer-dou/java-rust-dubbo-spring-boot
-        ref: 4adec86e99f3c52ca0413cf14f52349d8489809e
+        ref: 44ebe27fdddc9d0edb016a28c6512e6313171f70
         path: .native-dubbo-build-contract
         persist-credentials: false
     - name: Install only the annotations and runtime build contract

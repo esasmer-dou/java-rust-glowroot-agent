@@ -2,6 +2,16 @@
 
 All notable changes to this project are recorded here.
 
+## [0.8.0] - 2026-12-13
+
+- Added sampled thread contention capture for diagnostic profiles, aggregate-only adapter fast paths,
+  and a flat operation registry, delivering +190.08% RPS and -85.44% p99 on diagnostic telemetry
+  workloads and -23.9% OpenJ9 JIT code size / -40.98 MiB startup peak RSS on micro workloads.
+- Synchronized packaged standalone `linux-x64` (`glibc >= 2.17`) and `windows-x64` native exporters
+  from `rust-spring` `v4.14.0` (`c2db915`).
+- Aligned runtime and qualification contracts with `rust-java-rest` `4.14.0` and `java-rust-cache` `0.14.0`;
+  Glowroot native ABI remains `6`.
+
 ## [0.7.1] - 2026-10-29
 
 - Resolve startup provenance from the selected native artifact's platform sidecar before
