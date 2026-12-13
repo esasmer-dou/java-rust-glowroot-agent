@@ -36,6 +36,8 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
 
     public boolean providerObservationEnabled() { return providerObservationEnabled; }
     public void setProviderObservationEnabled(boolean enabled) { providerObservationEnabled = enabled; }
+    /** Lock-free check for active diagnostic profile without triggering startup activation. */
+    public boolean isDiagnosticsActive() { return !closed && diagnosticsEnabled(); }
 
     private NativeTelemetry(
             int maxRoutes,

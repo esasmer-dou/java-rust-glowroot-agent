@@ -156,6 +156,18 @@ public final class RustGlowrootInterceptor implements AsyncHandlerInterceptor {
             int observation,
             Throwable error,
             DispatcherType dispatcherType) {
+        if (telemetry.aggregateOnly()) {
+            if (error == null && status >= 500
+                    && request.getAttribute(HttpTraceMetadata.ERROR_ATTRIBUTE) instanceof Throwable captured) {
+                error = captured;
+            }
+            if (!telemetry.shouldRecord(observation, status, durationNanos, error)) return;
+            Object matched = dispatcherType == DispatcherType.ERROR && status == 404
+                    ? null
+                    : request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+            telemetry.recordAggregate(matched, status, durationNanos, error);
+            return;
+        }
         Object threadStatsStart = request.getAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
         request.removeAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
         Object requestTraceValue = request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);

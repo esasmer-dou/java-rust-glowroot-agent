@@ -24,9 +24,6 @@ final class RustGlowrootJettyRequestLog implements RequestLog {
     @Override
     public void log(Request request, Response response) {
         int status = response.getStatus();
-        int observation = telemetry.observation(status);
-        if (observation == 0) return;
-
         Throwable error = null;
         if (status >= 500) {
             Object captured = request.getAttribute(HttpTraceMetadata.ERROR_ATTRIBUTE);
@@ -38,6 +35,14 @@ final class RustGlowrootJettyRequestLog implements RequestLog {
         long durationNanos = startedAtNanos <= 0L
                 ? 0L
                 : Math.max(0L, System.nanoTime() - startedAtNanos);
+        Object route = request.getAttribute(ROUTE_ATTRIBUTE);
+        if (telemetry.aggregateOnly()) {
+            telemetry.recordAggregate(route, status, durationNanos, error);
+            return;
+        }
+        int observation = telemetry.observation(status);
+        if (observation == 0) return;
+
         Object threadStatsStart = request.getAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
         request.removeAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
         Object requestTraceValue = request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
@@ -47,7 +52,7 @@ final class RustGlowrootJettyRequestLog implements RequestLog {
         telemetry.record(
                 observation,
                 detail ? request.getMethod() : "",
-                request.getAttribute(ROUTE_ATTRIBUTE),
+                route,
                 status,
                 durationNanos,
                 error,

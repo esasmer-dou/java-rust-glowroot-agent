@@ -38,7 +38,7 @@ final class RustGlowrootMvcEnricher
     }
 
     RustGlowrootMvcEnricher(NativeTelemetry telemetry) {
-        this(() -> telemetry.activeProfile().diagnosticsEnabled());
+        this(telemetry::isDiagnosticsActive);
     }
 
     private RustGlowrootMvcEnricher(BooleanSupplier diagnosticsEnabled) {
@@ -51,14 +51,15 @@ final class RustGlowrootMvcEnricher
             HttpServletRequest request,
             HttpServletResponse response,
             Object handler) {
-        boolean diagnostic = diagnosticsEnabled.getAsBoolean();
-        if (diagnostic
+        if (HttpThreadStats.isActive()
+                && diagnosticsEnabled.getAsBoolean()
                 && request.getAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE) == null) {
             request.setAttribute(
                     HttpTraceMetadata.THREAD_STATS_ATTRIBUTE,
-                    HttpThreadStats.begin(true));
+                    HttpThreadStats.beginSampledContention());
         }
-        if (request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE) == null) {
+        if (HttpRequestTraceState.isEnabled()
+                && request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE) == null) {
             HttpRequestTraceState state = HttpRequestTraceState.open();
             if (state != null) {
                 state.beginController();
@@ -114,6 +115,7 @@ final class RustGlowrootMvcEnricher
     }
 
     private static void completeRequestTrace(HttpServletRequest request) {
+        if (!HttpRequestTraceState.isEnabled()) return;
         Object state = request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
         if (state instanceof HttpRequestTraceState traceState) {
             traceState.completeController();

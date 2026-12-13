@@ -25,6 +25,11 @@ public final class HttpThreadStats {
 
     private HttpThreadStats() {}
 
+    /** Whether diagnostic thread counters are currently enabled without touching ManagementFactory. */
+    public static boolean isActive() {
+        return counters != null;
+    }
+
     /** Enables diagnostic counters only while the diagnostic profile owns them. */
     public static void setEnabled(boolean required) {
         synchronized (LIFECYCLE_LOCK) {
@@ -33,29 +38,32 @@ public final class HttpThreadStats {
             if (!required && active == null) return;
             if (!required) counters = null;
             try {
-                if (active == null) {
-                    ThreadMXBean threads = ManagementFactory.getThreadMXBean();
-                    active = new Counters(threads,
-                            threads instanceof com.sun.management.ThreadMXBean bean ? bean : null);
-                }
-                ThreadMXBean threads = active.threads();
-                com.sun.management.ThreadMXBean allocations = active.allocations();
+                ThreadMXBean threads = active != null ? active.threads() : ManagementFactory.getThreadMXBean();
+                com.sun.management.ThreadMXBean allocations = active != null
+                        ? active.allocations()
+                        : (threads instanceof com.sun.management.ThreadMXBean bean ? bean : null);
                 if (required) {
-                    if (threads.isThreadCpuTimeSupported() && !threads.isThreadCpuTimeEnabled()) {
+                    boolean cpuSupported = threads.isThreadCpuTimeSupported();
+                    if (cpuSupported && !threads.isThreadCpuTimeEnabled()) {
                         threads.setThreadCpuTimeEnabled(true);
                         agentEnabledCpuTime = true;
                     }
-                    if (threads.isThreadContentionMonitoringSupported()
-                            && !threads.isThreadContentionMonitoringEnabled()) {
+                    boolean contentionSupported = threads.isThreadContentionMonitoringSupported();
+                    if (contentionSupported && !threads.isThreadContentionMonitoringEnabled()) {
                         threads.setThreadContentionMonitoringEnabled(true);
                         agentEnabledContention = true;
                     }
-                    if (allocations != null
-                            && allocations.isThreadAllocatedMemorySupported()
-                            && !allocations.isThreadAllocatedMemoryEnabled()) {
+                    boolean allocSupported = allocations != null && allocations.isThreadAllocatedMemorySupported();
+                    if (allocSupported && !allocations.isThreadAllocatedMemoryEnabled()) {
                         allocations.setThreadAllocatedMemoryEnabled(true);
                         agentEnabledAllocatedMemory = true;
                     }
+                    active = new Counters(
+                            threads,
+                            allocations,
+                            cpuSupported && threads.isThreadCpuTimeEnabled(),
+                            contentionSupported && threads.isThreadContentionMonitoringEnabled(),
+                            allocSupported && allocations.isThreadAllocatedMemoryEnabled());
                     return;
                 }
                 if (agentEnabledAllocatedMemory
@@ -83,26 +91,50 @@ public final class HttpThreadStats {
         }
     }
 
+    private static final int CONTENTION_SAMPLE_MASK = 255;
+    private static final int[] CONTENTION_COUNTERS = new int[32];
+
     /** Captures cumulative counters only in the diagnostic profile. */
     public static long[] begin(boolean enabled) {
-        return enabled ? beginIfActive() : null;
+        return enabled ? beginSampledContention() : null;
     }
 
     /** Reads active counters without initializing management from a request thread. */
     public static long[] beginIfActive() {
+        return beginIfActive(true);
+    }
+
+    /**
+     * Captures lock-free current-thread CPU and allocation counters on every diagnostic request,
+     * while gating the heavy JVM {@code getThreadInfo(id, 0)} lock to sampled requests (1/256).
+     */
+    public static long[] beginSampledContention() {
         Counters active = counters;
         if (active == null) return null;
+        int stripe = (int) Thread.currentThread().threadId() & 31;
+        int seq = CONTENTION_COUNTERS[stripe]++;
+        return beginWithCounters(active, (seq & CONTENTION_SAMPLE_MASK) == 0);
+    }
+
+    /** Reads active counters, optionally skipping the heavy {@code ThreadMXBean.getThreadInfo} lock. */
+    public static long[] beginIfActive(boolean includeContention) {
+        Counters active = counters;
+        if (active == null) return null;
+        return beginWithCounters(active, includeContention);
+    }
+
+    private static long[] beginWithCounters(Counters active, boolean includeContention) {
         try {
             ThreadMXBean threads = active.threads();
             long threadId = Thread.currentThread().threadId();
-            ThreadInfo info = threads.getThreadInfo(threadId, 0);
+            ThreadInfo info = includeContention && active.contentionEnabled()
+                    ? threads.getThreadInfo(threadId, 0) : null;
             return new long[] {
                     threadId,
-                    threads.isThreadCpuTimeSupported() && threads.isThreadCpuTimeEnabled()
-                            ? threads.getThreadCpuTime(threadId) : UNAVAILABLE,
+                    active.cpuEnabled() ? threads.getCurrentThreadCpuTime() : UNAVAILABLE,
                     info == null ? UNAVAILABLE : info.getBlockedTime(),
                     info == null ? UNAVAILABLE : info.getWaitedTime(),
-                    allocatedBytes(active.allocations(), threadId)
+                    active.allocEnabled() ? active.allocations().getCurrentThreadAllocatedBytes() : UNAVAILABLE
             };
         } catch (RuntimeException | LinkageError ignored) {
             return null;
@@ -118,12 +150,14 @@ public final class HttpThreadStats {
             ThreadMXBean threads = active.threads();
             long threadId = Thread.currentThread().threadId();
             if (threadId != start[THREAD_ID]) return UNAVAILABLE_STATS;
-            ThreadInfo info = threads.getThreadInfo(threadId, 0);
-            long cpu = threads.isThreadCpuTimeSupported() && threads.isThreadCpuTimeEnabled()
-                    ? threads.getThreadCpuTime(threadId) : UNAVAILABLE;
+            boolean readContention = active.contentionEnabled()
+                    && (start[BLOCKED_MILLIS] >= 0L || start[WAITED_MILLIS] >= 0L);
+            ThreadInfo info = readContention ? threads.getThreadInfo(threadId, 0) : null;
+            long cpu = active.cpuEnabled() ? threads.getCurrentThreadCpuTime() : UNAVAILABLE;
             long blocked = info == null ? UNAVAILABLE : info.getBlockedTime();
             long waited = info == null ? UNAVAILABLE : info.getWaitedTime();
-            long allocated = allocatedBytes(active.allocations(), threadId);
+            long allocated = active.allocEnabled()
+                    ? active.allocations().getCurrentThreadAllocatedBytes() : UNAVAILABLE;
             start[0] = delta(cpu, start[CPU_NANOS], 1L);
             start[1] = delta(blocked, start[BLOCKED_MILLIS], 1_000_000L);
             start[2] = delta(waited, start[WAITED_MILLIS], 1_000_000L);
@@ -134,16 +168,12 @@ public final class HttpThreadStats {
         }
     }
 
-    private record Counters(ThreadMXBean threads, com.sun.management.ThreadMXBean allocations) {}
-
-    private static long allocatedBytes(com.sun.management.ThreadMXBean allocations, long threadId) {
-        if (allocations == null
-                || !allocations.isThreadAllocatedMemorySupported()
-                || !allocations.isThreadAllocatedMemoryEnabled()) {
-            return UNAVAILABLE;
-        }
-        return allocations.getThreadAllocatedBytes(threadId);
-    }
+    private record Counters(
+            ThreadMXBean threads,
+            com.sun.management.ThreadMXBean allocations,
+            boolean cpuEnabled,
+            boolean contentionEnabled,
+            boolean allocEnabled) {}
 
     private static long delta(long current, long started, long multiplier) {
         if (current < 0L || started < 0L || current < started) return UNAVAILABLE;

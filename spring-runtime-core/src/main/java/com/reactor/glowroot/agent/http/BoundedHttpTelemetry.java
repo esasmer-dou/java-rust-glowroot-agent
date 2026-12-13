@@ -289,6 +289,11 @@ public final class BoundedHttpTelemetry {
                 || error != null;
     }
 
+    /** Whether this observation was selected by the trace sampler. */
+    public boolean isSampled(int observation) {
+        return (observation & SAMPLED) != 0;
+    }
+
     /** Returns whether completion metadata and thread deltas are needed for this request. */
     public boolean shouldRecordDetail(
             int observation,
