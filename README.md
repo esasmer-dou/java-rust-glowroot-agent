@@ -16,7 +16,7 @@ Observe HTTP aggregates, slow/error traces, Spring `@Scheduled` jobs, Dubbo call
 
 | Runtime | Dependency to Add | Native Engine |
 | --- | --- | --- |
-| **Rust-Java REST (`4.14.1`)** | Built-in — no extra starter needed | Uses framework `librust_hyper` |
+| **Rust-Java REST (`4.14.2`)** | Built-in — no extra starter needed | Uses framework `librust_hyper` |
 | **Spring Boot 3 (MVC)** | `java-rust-glowroot-spring-boot-starter:0.8.0` | Standalone native exporter |
 | **Spring Boot 3 (WebFlux)** | `java-rust-glowroot-spring-webflux-adapter:0.8.0` | Standalone native exporter |
 | **Spring Boot 3 (Non-Web / Scheduler)** | `java-rust-glowroot-spring-runtime:0.8.0` | Standalone native exporter |
