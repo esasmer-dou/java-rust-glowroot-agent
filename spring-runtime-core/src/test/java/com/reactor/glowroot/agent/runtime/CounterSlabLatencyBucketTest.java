@@ -5,9 +5,19 @@ import org.junit.jupiter.api.Test;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CounterSlabLatencyBucketTest {
+
+    @Test
+    void directCounterSlabDefaultsOffAndPrefersJvmPropertyOverEnvironment() {
+        assertFalse(NativeTelemetry.directCounterSlabEnabled(null, null));
+        assertFalse(NativeTelemetry.directCounterSlabEnabled(null, "false"));
+        assertTrue(NativeTelemetry.directCounterSlabEnabled(null, "true"));
+        assertFalse(NativeTelemetry.directCounterSlabEnabled("false", "true"));
+        assertTrue(NativeTelemetry.directCounterSlabEnabled("true", "false"));
+    }
 
     private static final long[] BUCKETS_US = {
             50L, 100L, 250L, 500L, 1_000L, 2_000L, 5_000L, 10_000L, 25_000L, 50_000L,

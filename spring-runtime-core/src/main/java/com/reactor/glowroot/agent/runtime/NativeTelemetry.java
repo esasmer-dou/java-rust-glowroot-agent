@@ -17,8 +17,6 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
     static final int EXPECTED_GLOWROOT_ABI = 6;
     private static final int COUNTER_SLAB_MAGIC = 0x5247_4353;
     private static final int COUNTER_SLAB_VERSION = 1;
-    private static final VarHandle LONG_ARRAY_VIEW =
-            MethodHandles.byteBufferViewVarHandle(long[].class, ByteOrder.nativeOrder());
     private static final long[] LATENCY_BUCKETS_US = {
             50L, 100L, 250L, 500L, 1_000L, 2_000L, 5_000L, 10_000L, 25_000L, 50_000L,
             100_000L, 250_000L, 500_000L, 1_000_000L, 2_500_000L, 5_000_000L,
@@ -27,6 +25,19 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
     private static final boolean COMBINED_HTTP_COMPLETION_ENABLED = combinedHttpCompletionEnabled(
             System.getProperty("reactor.glowroot.http.combined-completion-enabled"),
             System.getenv("REACTOR_GLOWROOT_HTTP_COMBINED_COMPLETION_ENABLED"));
+    // Startup-only, default-off opt-in: eagerly initializing MethodHandles.byteBufferViewVarHandle
+    // adds java.lang.invoke classes, non-heap/tenured overhead, and slower warmup on OpenJ9 21.
+    // Default K-001 JNI calls go directly into the 4-stripe sharded Rust MetricCounters.
+    private static final boolean DIRECT_COUNTER_SLAB_ENABLED = directCounterSlabEnabled(
+            System.getProperty("reactor.glowroot.direct-counter-slab-enabled"),
+            System.getenv("REACTOR_GLOWROOT_DIRECT_COUNTER_SLAB_ENABLED"));
+
+    private static final class DirectCounterSlabAccess {
+        static final VarHandle LONG_ARRAY_VIEW =
+                MethodHandles.byteBufferViewVarHandle(long[].class, ByteOrder.nativeOrder());
+
+        private DirectCounterSlabAccess() {}
+    }
     private static final class CounterSlab {
         final ByteBuffer buffer;
         final int strideBytes;
@@ -155,6 +166,11 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
         return Boolean.parseBoolean(property == null ? environment : property);
     }
 
+    // Startup-only, default-off opt-in; JVM properties take precedence over the environment.
+    static boolean directCounterSlabEnabled(String property, String environment) {
+        return Boolean.parseBoolean(property == null ? environment : property);
+    }
+
     static boolean probeCombinedHttpCompletion(boolean enabled, Runnable probe) {
         if (!enabled) return false;
         try {
@@ -229,7 +245,7 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
                         config.errorMaxFrames(),
                         config.errorMaxBytes()
             );
-            if (counterSlab == null) {
+            if (DIRECT_COUNTER_SLAB_ENABLED && counterSlab == null) {
                 tryAcquireMetricCounters();
             }
             nativeStart();
@@ -315,13 +331,15 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
     public void recordOperation(int slot, long durationNanos, Throwable error) {
         if (closed || slot < 0 || !operationsSupported) return;
         long nanos = durationNanos <= 0L ? 0L : durationNanos;
-        CounterSlab slab = counterSlab;
-        if (error == null
-                && slab != null
-                && (!slab.tracesEnabled || nanos < slab.slowThresholdNanos)
-                && slot < slab.baseSlots) {
-            recordDirectOk(slab, slot, nanos);
-            return;
+        if (DIRECT_COUNTER_SLAB_ENABLED) {
+            CounterSlab slab = counterSlab;
+            if (error == null
+                    && slab != null
+                    && (!slab.tracesEnabled || nanos < slab.slowThresholdNanos)
+                    && slot < slab.baseSlots) {
+                recordDirectOk(slab, slot, nanos);
+                return;
+            }
         }
         nativeRecordOperation(slot, nanos, error != null);
         if (error != null) recordError(slot, durationNanos, error);
@@ -337,17 +355,19 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
      */
     public void recordHttp(int slot, int status, long durationNanos, int sampleWeight) {
         if (closed || slot < 0) return;
-        CounterSlab slab = counterSlab;
-        if (slab != null && slot < slab.baseSlots) {
-            long nanos = durationNanos <= 0L ? 0L : durationNanos;
-            if (status < 500) {
-                if (!slab.tracesEnabled || (sampleWeight <= 0 && nanos < slab.slowThresholdNanos)) {
-                    recordDirectOk(slab, slot, nanos);
+        if (DIRECT_COUNTER_SLAB_ENABLED) {
+            CounterSlab slab = counterSlab;
+            if (slab != null && slot < slab.baseSlots) {
+                long nanos = durationNanos <= 0L ? 0L : durationNanos;
+                if (status < 500) {
+                    if (!slab.tracesEnabled || (sampleWeight <= 0 && nanos < slab.slowThresholdNanos)) {
+                        recordDirectOk(slab, slot, nanos);
+                        return;
+                    }
+                } else if (!slab.tracesEnabled) {
+                    recordDirectError(slab, slot, nanos);
                     return;
                 }
-            } else if (!slab.tracesEnabled) {
-                recordDirectError(slab, slot, nanos);
-                return;
             }
         }
         nativeRecordHttp(slot, status, durationNanos, sampleWeight);
@@ -423,9 +443,10 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
         ByteBuffer buf = slab.buffer;
         // Exact (ByteBuffer, int, long) -> long signature is required for OpenJ9 VarHandle intrinsics:
         // discarding the return value as void triggers slow asType adaptation on OpenJ9 21.
-        long prevDur = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.durationOffset, nanos);
+        VarHandle view = DirectCounterSlabAccess.LONG_ARRAY_VIEW;
+        long prevDur = (long) view.getAndAdd(buf, base + slab.durationOffset, nanos);
         int bucket = latencyBucketForNanos(nanos);
-        long prevBucket = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.bucketsOffset + (bucket << 3), 1L);
+        long prevBucket = (long) view.getAndAdd(buf, base + slab.bucketsOffset + (bucket << 3), 1L);
     }
 
     @SuppressWarnings("unused")
@@ -436,10 +457,11 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
                 : slab.baseSlots + (stripe - 1) * slab.shardedSlots + slot;
         int base = index * slab.strideBytes;
         ByteBuffer buf = slab.buffer;
-        long prevErr = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.errorsOffset, 1L);
-        long prevDur = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.durationOffset, nanos);
+        VarHandle view = DirectCounterSlabAccess.LONG_ARRAY_VIEW;
+        long prevErr = (long) view.getAndAdd(buf, base + slab.errorsOffset, 1L);
+        long prevDur = (long) view.getAndAdd(buf, base + slab.durationOffset, nanos);
         int bucket = latencyBucketForNanos(nanos);
-        long prevBucket = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.bucketsOffset + (bucket << 3), 1L);
+        long prevBucket = (long) view.getAndAdd(buf, base + slab.bucketsOffset + (bucket << 3), 1L);
     }
 
     static int latencyBucketForNanos(long nanos) {
