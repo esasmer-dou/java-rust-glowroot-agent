@@ -246,25 +246,29 @@ public final class BoundedHttpTelemetry {
             if (shouldRecordDetail(observation, normalizedStatus, boundedDuration, error)) {
                 HttpRequestTraceState.Snapshot requestTrace = requestTraceState == null
                         ? null : requestTraceState.snapshot(boundedDuration);
-                telemetry.recordHttpDetail(
-                        slot,
-                        normalizedStatus,
-                        boundedDuration,
-                        sampleWeight,
-                        methodValue,
-                        controller == null ? "" : controller.toString(),
-                        stat(threadStats, 0),
-                        stat(threadStats, 1),
-                        stat(threadStats, 2),
-                        stat(threadStats, 3),
-                        requestTrace == null ? -1L : requestTrace.controllerStartOffsetNanos(),
-                        requestTrace == null ? -1L : requestTrace.controllerDurationNanos(),
-                        requestTrace == null ? "" : requestTrace.dubboOperation(),
-                        requestTrace == null ? -1L : requestTrace.dubboStartOffsetNanos(),
-                        requestTrace == null ? 0L : requestTrace.dubboDurationNanos(),
-                        requestTrace == null ? 0L : requestTrace.dubboCount(),
-                        requestTrace == null ? 0L : requestTrace.dubboErrors(),
-                        error);
+                try {
+                    telemetry.recordHttpDetail(
+                            slot,
+                            normalizedStatus,
+                            boundedDuration,
+                            sampleWeight,
+                            methodValue,
+                            controller == null ? "" : controller.toString(),
+                            stat(threadStats, 0),
+                            stat(threadStats, 1),
+                            stat(threadStats, 2),
+                            stat(threadStats, 3),
+                            requestTrace == null ? -1L : requestTrace.controllerStartOffsetNanos(),
+                            requestTrace == null ? -1L : requestTrace.controllerDurationNanos(),
+                            requestTrace == null ? "" : requestTrace.dubboOperation(),
+                            requestTrace == null ? -1L : requestTrace.dubboStartOffsetNanos(),
+                            requestTrace == null ? 0L : requestTrace.dubboDurationNanos(),
+                            requestTrace == null ? 0L : requestTrace.dubboCount(),
+                            requestTrace == null ? 0L : requestTrace.dubboErrors(),
+                            error);
+                } finally {
+                    HttpThreadStats.recycle(threadStats);
+                }
             } else {
                 telemetry.recordHttpCompletion(slot, normalizedStatus, boundedDuration, sampleWeight, error);
             }
@@ -363,7 +367,7 @@ public final class BoundedHttpTelemetry {
             int index = spreadHash(route) & mask;
             String registeredRoute;
             while ((registeredRoute = snapshot.routes[index]) != null) {
-                if (registeredRoute.equals(route)) {
+                if (registeredRoute == route || registeredRoute.equals(route)) {
                     return snapshot.slots[index];
                 }
                 index = (index + 1) & mask;

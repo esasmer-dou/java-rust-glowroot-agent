@@ -54,41 +54,68 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-        boolean aggregateOnly = telemetry.aggregateOnly();
-        int flags = aggregateOnly ? 0 : telemetry.beginObservation();
-        long startedAtNanos = (aggregateOnly || flags != 0) ? System.nanoTime() : 0L;
-        long[] threadStatsStart = aggregateOnly ? null : HttpThreadStats.beginIfActive(telemetry.isSampled(flags));
+        if (telemetry.aggregateOnly()) {
+            long startedAtNanos = System.nanoTime();
+            try {
+                return new AggregateMono(telemetry, chain.filter(exchange), exchange, startedAtNanos);
+            } catch (RuntimeException | Error error) {
+                completeAggregateFailOpen(telemetry, exchange, startedAtNanos, error);
+                throw error;
+            }
+        }
+        int flags = telemetry.beginObservation();
+        long startedAtNanos = flags != 0 ? System.nanoTime() : 0L;
+        long[] threadStatsStart = telemetry.isSampled(flags)
+                ? HttpThreadStats.beginIfActive(true)
+                : null;
         try {
             return new ObservedMono(
                     chain.filter(exchange),
                     exchange,
-                    aggregateOnly,
                     flags,
                     startedAtNanos,
                     threadStatsStart);
         } catch (RuntimeException | Error error) {
-            completeFailOpen(exchange, aggregateOnly, flags, startedAtNanos, threadStatsStart, error);
+            completeFailOpen(exchange, flags, startedAtNanos, threadStatsStart, error);
             throw error;
+        }
+    }
+
+    private static void completeAggregateFailOpen(
+            BoundedHttpTelemetry telemetry,
+            ServerWebExchange exchange,
+            long startedAtNanos,
+            Throwable error) {
+        try {
+            HttpStatusCode responseStatus = exchange.getResponse().getStatusCode();
+            int status = responseStatus == null ? 200 : responseStatus.value();
+            long durationNanos = Math.max(0L, System.nanoTime() - startedAtNanos);
+            telemetry.recordAggregate(
+                    exchange.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE),
+                    status,
+                    durationNanos,
+                    error);
+        } catch (RuntimeException | LinkageError ignored) {
+            // Native telemetry failures must not alter the application signal.
         }
     }
 
     private void completeFailOpen(
             ServerWebExchange exchange,
-            boolean aggregateOnly,
             int flags,
             long startedAtNanos,
             Object threadStatsStart,
             Throwable error) {
         try {
-            complete(exchange, aggregateOnly, flags, startedAtNanos, threadStatsStart, error);
+            complete(exchange, flags, startedAtNanos, threadStatsStart, error);
         } catch (RuntimeException | LinkageError ignored) {
+            HttpThreadStats.recycle(threadStatsStart);
             // Native telemetry failures must not alter the application signal.
         }
     }
 
     private void complete(
             ServerWebExchange exchange,
-            boolean aggregateOnly,
             int flags,
             long startedAtNanos,
             Object threadStatsStart,
@@ -98,16 +125,15 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
         long durationNanos = startedAtNanos == 0L
                 ? 0L
                 : Math.max(0L, System.nanoTime() - startedAtNanos);
-        if (aggregateOnly) {
-            telemetry.recordAggregate(
-                    exchange.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE),
-                    status,
-                    durationNanos,
-                    error);
+        if (!telemetry.shouldRecord(flags, status, durationNanos, error)) {
+            HttpThreadStats.recycle(threadStatsStart);
             return;
         }
-        if (!telemetry.shouldRecord(flags, status, durationNanos, error)) return;
         boolean detail = telemetry.shouldRecordDetail(flags, status, durationNanos, error);
+        if (!detail && threadStatsStart != null) {
+            HttpThreadStats.recycle(threadStatsStart);
+            threadStatsStart = null;
+        }
         telemetry.record(
                 flags,
                 detail ? exchange.getRequest().getMethod().name() : "",
@@ -119,10 +145,111 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
                 detail ? HttpThreadStats.finish(threadStatsStart) : null);
     }
 
+    /** Lean default micro-profile Mono wrapper (no outer this$0, flags, or thread-stats fields). */
+    private static final class AggregateMono extends Mono<Void> implements CoreSubscriber<Void> {
+        private final BoundedHttpTelemetry telemetry;
+        private final Mono<Void> source;
+        private final ServerWebExchange exchange;
+        private final long startedAtNanos;
+        private CoreSubscriber<? super Void> actual;
+
+        private AggregateMono(
+                BoundedHttpTelemetry telemetry,
+                Mono<Void> source,
+                ServerWebExchange exchange,
+                long startedAtNanos) {
+            this.telemetry = telemetry;
+            this.source = source;
+            this.exchange = exchange;
+            this.startedAtNanos = startedAtNanos;
+        }
+
+        @Override
+        public void subscribe(CoreSubscriber<? super Void> subscriber) {
+            if (this.actual == null) {
+                this.actual = subscriber;
+                source.subscribe(this);
+                return;
+            }
+            source.subscribe(new AggregateSubscriber(telemetry, exchange, startedAtNanos, subscriber));
+        }
+
+        @Override
+        public Context currentContext() {
+            return actual.currentContext();
+        }
+
+        @Override
+        public void onSubscribe(Subscription subscription) {
+            actual.onSubscribe(subscription);
+        }
+
+        @Override
+        public void onNext(Void ignored) {
+            actual.onNext(ignored);
+        }
+
+        @Override
+        public void onError(Throwable error) {
+            actual.onError(error);
+            completeAggregateFailOpen(telemetry, exchange, startedAtNanos, error);
+        }
+
+        @Override
+        public void onComplete() {
+            actual.onComplete();
+            completeAggregateFailOpen(telemetry, exchange, startedAtNanos, null);
+        }
+    }
+
+    private static final class AggregateSubscriber implements CoreSubscriber<Void> {
+        private final BoundedHttpTelemetry telemetry;
+        private final ServerWebExchange exchange;
+        private final long startedAtNanos;
+        private final CoreSubscriber<? super Void> actual;
+
+        private AggregateSubscriber(
+                BoundedHttpTelemetry telemetry,
+                ServerWebExchange exchange,
+                long startedAtNanos,
+                CoreSubscriber<? super Void> actual) {
+            this.telemetry = telemetry;
+            this.exchange = exchange;
+            this.startedAtNanos = startedAtNanos;
+            this.actual = actual;
+        }
+
+        @Override
+        public Context currentContext() {
+            return actual.currentContext();
+        }
+
+        @Override
+        public void onSubscribe(Subscription subscription) {
+            actual.onSubscribe(subscription);
+        }
+
+        @Override
+        public void onNext(Void ignored) {
+            actual.onNext(ignored);
+        }
+
+        @Override
+        public void onError(Throwable error) {
+            actual.onError(error);
+            completeAggregateFailOpen(telemetry, exchange, startedAtNanos, error);
+        }
+
+        @Override
+        public void onComplete() {
+            actual.onComplete();
+            completeAggregateFailOpen(telemetry, exchange, startedAtNanos, null);
+        }
+    }
+
     private final class ObservedMono extends Mono<Void> implements CoreSubscriber<Void> {
         private final Mono<Void> source;
         private final ServerWebExchange exchange;
-        private final boolean aggregateOnly;
         private final int flags;
         private final long startedAtNanos;
         private final Object threadStatsStart;
@@ -131,13 +258,11 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
         private ObservedMono(
                 Mono<Void> source,
                 ServerWebExchange exchange,
-                boolean aggregateOnly,
                 int flags,
                 long startedAtNanos,
                 Object threadStatsStart) {
             this.source = source;
             this.exchange = exchange;
-            this.aggregateOnly = aggregateOnly;
             this.flags = flags;
             this.startedAtNanos = startedAtNanos;
             this.threadStatsStart = threadStatsStart;
@@ -173,13 +298,13 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
         @Override
         public void onError(Throwable error) {
             actual.onError(error);
-            completeFailOpen(exchange, aggregateOnly, flags, startedAtNanos, threadStatsStart, error);
+            completeFailOpen(exchange, flags, startedAtNanos, threadStatsStart, error);
         }
 
         @Override
         public void onComplete() {
             actual.onComplete();
-            completeFailOpen(exchange, aggregateOnly, flags, startedAtNanos, threadStatsStart, null);
+            completeFailOpen(exchange, flags, startedAtNanos, threadStatsStart, null);
         }
     }
 
@@ -224,7 +349,6 @@ public final class RustGlowrootWebFilter implements WebFilter, Ordered {
         private void completeAfterSignal(ObservedMono observation, Throwable error) {
             completeFailOpen(
                     observation.exchange,
-                    observation.aggregateOnly,
                     observation.flags,
                     observation.startedAtNanos,
                     observation.threadStatsStart,

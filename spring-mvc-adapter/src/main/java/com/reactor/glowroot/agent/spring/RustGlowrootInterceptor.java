@@ -168,16 +168,33 @@ public final class RustGlowrootInterceptor implements AsyncHandlerInterceptor {
             telemetry.recordAggregate(matched, status, durationNanos, error);
             return;
         }
-        Object threadStatsStart = request.getAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
-        request.removeAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
-        Object requestTraceValue = request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
-        request.removeAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
+        Object threadStatsStart = null;
+        if (HttpThreadStats.isActive()) {
+            threadStatsStart = request.getAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
+            if (threadStatsStart != null) {
+                request.removeAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
+            }
+        }
+        Object requestTraceValue = null;
+        if (HttpRequestTraceState.isEnabled()) {
+            requestTraceValue = request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
+            if (requestTraceValue != null) {
+                request.removeAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
+            }
+        }
         if (error == null
                 && request.getAttribute(HttpTraceMetadata.ERROR_ATTRIBUTE) instanceof Throwable captured) {
             error = captured;
         }
-        if (!telemetry.shouldRecord(observation, status, durationNanos, error)) return;
+        if (!telemetry.shouldRecord(observation, status, durationNanos, error)) {
+            HttpThreadStats.recycle(threadStatsStart);
+            return;
+        }
         boolean detail = telemetry.shouldRecordDetail(observation, status, durationNanos, error);
+        if (!detail && threadStatsStart != null) {
+            HttpThreadStats.recycle(threadStatsStart);
+            threadStatsStart = null;
+        }
 
         Object matched = dispatcherType == DispatcherType.ERROR && status == 404
                 ? null
