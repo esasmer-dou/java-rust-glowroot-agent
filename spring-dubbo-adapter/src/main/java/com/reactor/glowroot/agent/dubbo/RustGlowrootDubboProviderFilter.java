@@ -4,6 +4,7 @@ import com.reactor.glowroot.agent.runtime.NativeOperation;
 import com.reactor.glowroot.agent.runtime.NativeTelemetry;
 import com.reactor.glowroot.agent.runtime.OperationRegistry;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.dubbo.common.constants.CommonConstants;
 import org.apache.dubbo.common.extension.Activate;
 import org.apache.dubbo.rpc.AsyncRpcResult;
@@ -17,7 +18,8 @@ import org.apache.dubbo.rpc.RpcException;
 @Activate(group = CommonConstants.PROVIDER, order = Integer.MIN_VALUE + 1_000)
 public final class RustGlowrootDubboProviderFilter implements Filter, Filter.Listener {
     private static final String KEY = RustGlowrootDubboProviderFilter.class.getName();
-    private static final ThreadLocal<SyncPending> SYNC_PENDING = ThreadLocal.withInitial(SyncPending::new);
+    private static final ThreadLocal<SyncPending> SYNC_PENDING = new ThreadLocal<>();
+    private static final AtomicInteger IN_FLIGHT_ASYNC = new AtomicInteger();
 
     private volatile Binding binding;
     private final boolean enabled = enabled();
@@ -47,6 +49,10 @@ public final class RustGlowrootDubboProviderFilter implements Filter, Filter.Lis
         // runs immediately on the same thread; avoid Observation allocation and map writes.
         if (result instanceof AsyncRpcResult asyncResult && asyncResult.getResponseFuture().isDone()) {
             SyncPending pending = SYNC_PENDING.get();
+            if (pending == null) {
+                pending = new SyncPending();
+                SYNC_PENDING.set(pending);
+            }
             if (pending.invocation == null) {
                 pending.invocation = invocation;
                 pending.operation = operation;
@@ -54,6 +60,7 @@ public final class RustGlowrootDubboProviderFilter implements Filter, Filter.Lis
                 return result;
             }
         }
+        IN_FLIGHT_ASYNC.incrementAndGet();
         invocation.put(KEY, new Observation(operation, startedAt));
         return result;
     }
@@ -89,12 +96,15 @@ public final class RustGlowrootDubboProviderFilter implements Filter, Filter.Lis
 
     private static void complete(Invocation invocation, Throwable error) {
         SyncPending pending = SYNC_PENDING.get();
-        if (pending.invocation == invocation) {
+        if (pending != null && pending.invocation == invocation) {
             NativeOperation operation = pending.operation;
             long startedAt = pending.startedAt;
             pending.invocation = null;
             pending.operation = null;
             if (error == null) operation.success(startedAt); else operation.failure(startedAt, error);
+            return;
+        }
+        if (IN_FLIGHT_ASYNC.get() == 0) {
             return;
         }
         if (invocation.get(KEY) instanceof Observation observation) observation.complete(error);
@@ -118,6 +128,7 @@ public final class RustGlowrootDubboProviderFilter implements Filter, Filter.Lis
         }
         void complete(Throwable error) {
             if (!compareAndSet(false, true)) return;
+            IN_FLIGHT_ASYNC.decrementAndGet();
             if (error == null) operation.success(startedAt); else operation.failure(startedAt, error);
         }
     }

@@ -69,6 +69,10 @@ public class RustGlowrootMvcAutoConfiguration {
             Environment environment) {
         TelemetryConfig config = telemetry.configuration();
         boolean detailEnabled = isDetailEnabled(config);
+        RustGlowrootInterceptor resolvedInterceptor = interceptor.getIfAvailable();
+        if (resolvedInterceptor == null && !detailEnabled) {
+            return null;
+        }
         RustGlowrootMvcEnricher resolvedEnricher = null;
         if (detailEnabled) {
             resolvedEnricher = enricher.getIfAvailable();
@@ -77,7 +81,7 @@ public class RustGlowrootMvcAutoConfiguration {
             }
         }
         return new TelemetryWebMvcConfigurer(
-                interceptor.getIfAvailable(),
+                resolvedInterceptor,
                 resolvedEnricher,
                 detailEnabled,
                 resolveInterceptorOrder(environment));
