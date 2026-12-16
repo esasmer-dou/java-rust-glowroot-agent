@@ -156,10 +156,15 @@ public final class HttpRequestTraceState {
             this.startedAtNanos = startedAtNanos;
         }
 
-        public synchronized void complete(boolean error) {
-            if (completed) return;
+        public void complete(boolean error) {
+            finish(error);
+        }
+
+        public synchronized boolean finish(boolean error) {
+            if (completed) return false;
             completed = true;
             owner.completeDubbo(startedAtNanos, error);
+            return true;
         }
     }
 }
