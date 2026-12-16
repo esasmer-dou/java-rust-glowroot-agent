@@ -2,7 +2,7 @@
 
 [English](README.md) | [Türkçe](README.tr.md)
 
-[![Sürüm](https://img.shields.io/badge/release-0.8.0-blue.svg)](https://github.com/esasmer-dou/java-rust-glowroot-agent/releases/tag/v0.8.0)
+[![Sürüm](https://img.shields.io/badge/release-0.9.0-blue.svg)](https://github.com/esasmer-dou/java-rust-glowroot-agent/releases/tag/v0.9.0)
 [![CI](https://github.com/esasmer-dou/java-rust-glowroot-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/esasmer-dou/java-rust-glowroot-agent/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-21-orange.svg)](https://adoptium.net/)
 
@@ -16,10 +16,10 @@ Uygulamanıza Byte Buddy, ASM, Java gRPC veya Netty eklemeden kesin HTTP metrikl
 
 | Çalışma Ortamı | Eklenecek Bağımlılık | Native Motor |
 | --- | --- | --- |
-| **Rust-Java REST (`4.14.2`)** | Yerleşik — ek starter gerekmez | Framework'ün `librust_hyper` kütüphanesi |
-| **Spring Boot 3 (MVC)** | `java-rust-glowroot-spring-boot-starter:0.8.0` | Bağımsız native exporter |
-| **Spring Boot 3 (WebFlux)** | `java-rust-glowroot-spring-webflux-adapter:0.8.0` | Bağımsız native exporter |
-| **Spring Boot 3 (Web'siz / Scheduler)** | `java-rust-glowroot-spring-runtime:0.8.0` | Bağımsız native exporter |
+| **Rust-Java REST (`4.15.0`)** | Yerleşik — ek starter gerekmez | Framework'ün `librust_hyper` kütüphanesi |
+| **Spring Boot 3 (MVC)** | `java-rust-glowroot-spring-boot-starter:0.9.0` | Bağımsız native exporter |
+| **Spring Boot 3 (WebFlux)** | `java-rust-glowroot-spring-webflux-adapter:0.9.0` | Bağımsız native exporter |
+| **Spring Boot 3 (Web'siz / Scheduler)** | `java-rust-glowroot-spring-runtime:0.9.0` | Bağımsız native exporter |
 
 ---
 
@@ -45,7 +45,7 @@ reactor.glowroot.application.name=order-api
 <dependency>
   <groupId>com.reactor</groupId>
   <artifactId>java-rust-glowroot-spring-boot-starter</artifactId>
-  <version>0.8.0</version>
+  <version>0.9.0</version>
 </dependency>
 ```
 
@@ -138,4 +138,4 @@ reactor.glowroot.error.trace.capacity=8
 ## Dokümantasyon
 
 - [Mimari](docs/ARCHITECTURE.tr.md) · [Operasyon Rehberi](docs/functional-operations.tr.md) · [Native Uyumluluk](docs/native-availability.tr.md)
-- [Sürüm Notları (v0.8.0)](docs/releases/0.8.0.tr.md) · [Değişiklik Kaydı](CHANGELOG.md)
+- [Sürüm Notları (v0.9.0)](docs/releases/0.9.0.tr.md) · [Değişiklik Kaydı](CHANGELOG.md)
