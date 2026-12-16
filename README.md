@@ -2,7 +2,7 @@
 
 [English](README.md) | [Türkçe](README.tr.md)
 
-[![Release](https://img.shields.io/badge/release-0.8.0-blue.svg)](https://github.com/esasmer-dou/java-rust-glowroot-agent/releases/tag/v0.8.0)
+[![Release](https://img.shields.io/badge/release-0.9.0-blue.svg)](https://github.com/esasmer-dou/java-rust-glowroot-agent/releases/tag/v0.9.0)
 [![CI](https://github.com/esasmer-dou/java-rust-glowroot-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/esasmer-dou/java-rust-glowroot-agent/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-21-orange.svg)](https://adoptium.net/)
 
@@ -16,10 +16,10 @@ Observe HTTP aggregates, slow/error traces, Spring `@Scheduled` jobs, Dubbo call
 
 | Runtime | Dependency to Add | Native Engine |
 | --- | --- | --- |
-| **Rust-Java REST (`4.14.2`)** | Built-in — no extra starter needed | Uses framework `librust_hyper` |
-| **Spring Boot 3 (MVC)** | `java-rust-glowroot-spring-boot-starter:0.8.0` | Standalone native exporter |
-| **Spring Boot 3 (WebFlux)** | `java-rust-glowroot-spring-webflux-adapter:0.8.0` | Standalone native exporter |
-| **Spring Boot 3 (Non-Web / Scheduler)** | `java-rust-glowroot-spring-runtime:0.8.0` | Standalone native exporter |
+| **Rust-Java REST (`4.15.0`)** | Built-in — no extra starter needed | Uses framework `librust_hyper` |
+| **Spring Boot 3 (MVC)** | `java-rust-glowroot-spring-boot-starter:0.9.0` | Standalone native exporter |
+| **Spring Boot 3 (WebFlux)** | `java-rust-glowroot-spring-webflux-adapter:0.9.0` | Standalone native exporter |
+| **Spring Boot 3 (Non-Web / Scheduler)** | `java-rust-glowroot-spring-runtime:0.9.0` | Standalone native exporter |
 
 ---
 
@@ -45,7 +45,7 @@ reactor.glowroot.application.name=order-api
 <dependency>
   <groupId>com.reactor</groupId>
   <artifactId>java-rust-glowroot-spring-boot-starter</artifactId>
-  <version>0.8.0</version>
+  <version>0.9.0</version>
 </dependency>
 ```
 
@@ -138,4 +138,4 @@ reactor.glowroot.error.trace.capacity=8
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) · [Operations Guide](docs/functional-operations.md) · [Native Availability](docs/native-availability.md)
-- [Release Notes (v0.8.0)](docs/releases/0.8.0.md) · [Changelog](CHANGELOG.md)
+- [Release Notes (v0.9.0)](docs/releases/0.9.0.md) · [Changelog](CHANGELOG.md)
