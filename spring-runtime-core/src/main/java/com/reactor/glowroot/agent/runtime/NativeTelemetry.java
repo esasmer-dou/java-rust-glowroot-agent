@@ -4,6 +4,10 @@ import com.reactor.glowroot.agent.http.HttpTelemetrySink;
 import com.reactor.glowroot.agent.http.HttpRequestTraceState;
 import com.reactor.glowroot.agent.http.HttpThreadStats;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.time.Duration;
 
@@ -11,12 +15,58 @@ import java.time.Duration;
 public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, OperationTelemetrySink {
 
     static final int EXPECTED_GLOWROOT_ABI = 6;
+    private static final int COUNTER_SLAB_MAGIC = 0x5247_4353;
+    private static final int COUNTER_SLAB_VERSION = 1;
+    private static final VarHandle LONG_ARRAY_VIEW =
+            MethodHandles.byteBufferViewVarHandle(long[].class, ByteOrder.nativeOrder());
+    private static final long[] LATENCY_BUCKETS_US = {
+            50L, 100L, 250L, 500L, 1_000L, 2_000L, 5_000L, 10_000L, 25_000L, 50_000L,
+            100_000L, 250_000L, 500_000L, 1_000_000L, 2_500_000L, 5_000_000L,
+            10_000_000L, 30_000_000L, 60_000_000L, 120_000_000L
+    };
     private static final boolean COMBINED_HTTP_COMPLETION_ENABLED = combinedHttpCompletionEnabled(
             System.getProperty("reactor.glowroot.http.combined-completion-enabled"),
             System.getenv("REACTOR_GLOWROOT_HTTP_COMBINED_COMPLETION_ENABLED"));
+    private static final class CounterSlab {
+        final ByteBuffer buffer;
+        final int strideBytes;
+        final int baseSlots;
+        final int shardedSlots;
+        final int stripeMask;
+        final int durationOffset;
+        final int errorsOffset;
+        final int bucketsOffset;
+        final boolean tracesEnabled;
+        final long slowThresholdNanos;
+
+        CounterSlab(
+                ByteBuffer buffer,
+                int strideBytes,
+                int baseSlots,
+                int shardedSlots,
+                int stripeMask,
+                int durationOffset,
+                int errorsOffset,
+                int bucketsOffset,
+                boolean tracesEnabled,
+                long slowThresholdNanos) {
+            this.buffer = buffer;
+            this.strideBytes = strideBytes;
+            this.baseSlots = baseSlots;
+            this.shardedSlots = shardedSlots;
+            this.stripeMask = stripeMask;
+            this.durationOffset = durationOffset;
+            this.errorsOffset = errorsOffset;
+            this.bucketsOffset = bucketsOffset;
+            this.tracesEnabled = tracesEnabled;
+            this.slowThresholdNanos = slowThresholdNanos;
+        }
+    }
+
     private static volatile NativeTelemetry current;
     private static volatile boolean operationsSupported;
     private static volatile boolean completionSupported;
+    private static volatile CounterSlab counterSlab;
     private NativeTelemetry previous;
     private static final Object LIFECYCLE_LOCK = new Object();
     private static int references;
@@ -179,6 +229,9 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
                         config.errorMaxFrames(),
                         config.errorMaxBytes()
             );
+            if (counterSlab == null) {
+                tryAcquireMetricCounters();
+            }
             nativeStart();
             if (firstReference) {
                 awaitPendingProfileRelease(config.profileReleaseTimeoutMs());
@@ -261,7 +314,16 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
     @Override
     public void recordOperation(int slot, long durationNanos, Throwable error) {
         if (closed || slot < 0 || !operationsSupported) return;
-        nativeRecordOperation(slot, Math.max(0L, durationNanos), error != null);
+        long nanos = durationNanos <= 0L ? 0L : durationNanos;
+        CounterSlab slab = counterSlab;
+        if (error == null
+                && slab != null
+                && (!slab.tracesEnabled || nanos < slab.slowThresholdNanos)
+                && slot < slab.baseSlots) {
+            recordDirectOk(slab, slot, nanos);
+            return;
+        }
+        nativeRecordOperation(slot, nanos, error != null);
         if (error != null) recordError(slot, durationNanos, error);
     }
 
@@ -274,22 +336,126 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
      * @param sampleWeight optional trace sampling weight; aggregate count and duration stay exact
      */
     public void recordHttp(int slot, int status, long durationNanos, int sampleWeight) {
-        if (!closed) {
-            nativeRecordHttp(slot, status, durationNanos, sampleWeight);
+        if (closed || slot < 0) return;
+        CounterSlab slab = counterSlab;
+        if (slab != null && slot < slab.baseSlots) {
+            long nanos = durationNanos <= 0L ? 0L : durationNanos;
+            if (status < 500) {
+                if (!slab.tracesEnabled || (sampleWeight <= 0 && nanos < slab.slowThresholdNanos)) {
+                    recordDirectOk(slab, slot, nanos);
+                    return;
+                }
+            } else if (!slab.tracesEnabled) {
+                recordDirectError(slab, slot, nanos);
+                return;
+            }
         }
+        nativeRecordHttp(slot, status, durationNanos, sampleWeight);
     }
 
     @Override
     public void recordHttpCompletion(int slot, int status, long durationNanos, int sampleWeight, Throwable error) {
         if (closed || slot < 0) return;
         if (error == null || !errorStacksEnabled()) {
-            nativeRecordHttp(slot, status, durationNanos, sampleWeight);
+            recordHttp(slot, status, durationNanos, sampleWeight);
         } else if (completionSupported) {
             nativeRecordHttpCompletion(slot, status, durationNanos, sampleWeight, error);
         } else {
             // Additive export: older ABI 6 binaries retain the existing safe path.
             HttpTelemetrySink.super.recordHttpCompletion(slot, status, durationNanos, sampleWeight, error);
         }
+    }
+
+    private static void tryAcquireMetricCounters() {
+        int[] layout = new int[12];
+        ByteBuffer buf;
+        try {
+            buf = nativeAcquireMetricCounters(layout);
+        } catch (UnsatisfiedLinkError olderNative) {
+            return;
+        }
+        if (buf == null || !buf.isDirect()) return;
+        if (layout[0] != COUNTER_SLAB_MAGIC || layout[1] != COUNTER_SLAB_VERSION) return;
+        int stride = layout[2];
+        int baseSlots = layout[3];
+        int shardedSlots = layout[4];
+        int stripeCount = layout[5];
+        int durationOff = layout[6];
+        int errorsOff = layout[7];
+        int bucketsOff = layout[8];
+        boolean tracesEnabled = layout[9] != 0;
+        long slowNanos = (Integer.toUnsignedLong(layout[11]) << 32)
+                | Integer.toUnsignedLong(layout[10]);
+        if (stride <= 0 || (stride & 7) != 0 || baseSlots <= 0
+                || shardedSlots < 0 || shardedSlots > baseSlots
+                || stripeCount <= 0 || Integer.bitCount(stripeCount) != 1
+                || durationOff < 0 || (durationOff & 7) != 0
+                || errorsOff < 0 || (errorsOff & 7) != 0
+                || bucketsOff < 0 || (bucketsOff & 7) != 0
+                || durationOff + 8 > stride || errorsOff + 8 > stride
+                || bucketsOff + (LATENCY_BUCKETS_US.length + 1) * 8 > stride) {
+            return;
+        }
+        long totalSlots = (long) baseSlots + (long) shardedSlots * (stripeCount - 1L);
+        if (totalSlots * stride > buf.capacity()) {
+            return;
+        }
+        counterSlab = new CounterSlab(
+                buf,
+                stride,
+                baseSlots,
+                shardedSlots,
+                stripeCount - 1,
+                durationOff,
+                errorsOff,
+                bucketsOff,
+                tracesEnabled,
+                slowNanos);
+    }
+
+    @SuppressWarnings("unused")
+    private static void recordDirectOk(CounterSlab slab, int slot, long nanos) {
+        int stripe = ((int) Thread.currentThread().threadId()) & slab.stripeMask;
+        int index = (stripe == 0 || slot >= slab.shardedSlots)
+                ? slot
+                : slab.baseSlots + (stripe - 1) * slab.shardedSlots + slot;
+        int base = index * slab.strideBytes;
+        ByteBuffer buf = slab.buffer;
+        // Exact (ByteBuffer, int, long) -> long signature is required for OpenJ9 VarHandle intrinsics:
+        // discarding the return value as void triggers slow asType adaptation on OpenJ9 21.
+        long prevDur = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.durationOffset, nanos);
+        int bucket = latencyBucketForNanos(nanos);
+        long prevBucket = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.bucketsOffset + (bucket << 3), 1L);
+    }
+
+    @SuppressWarnings("unused")
+    private static void recordDirectError(CounterSlab slab, int slot, long nanos) {
+        int stripe = ((int) Thread.currentThread().threadId()) & slab.stripeMask;
+        int index = (stripe == 0 || slot >= slab.shardedSlots)
+                ? slot
+                : slab.baseSlots + (stripe - 1) * slab.shardedSlots + slot;
+        int base = index * slab.strideBytes;
+        ByteBuffer buf = slab.buffer;
+        long prevErr = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.errorsOffset, 1L);
+        long prevDur = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.durationOffset, nanos);
+        int bucket = latencyBucketForNanos(nanos);
+        long prevBucket = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.bucketsOffset + (bucket << 3), 1L);
+    }
+
+    static int latencyBucketForNanos(long nanos) {
+        if (nanos < 51_000L) return 0;
+        if (nanos < 101_000L) return 1;
+        if (nanos < 251_000L) return 2;
+        if (nanos < 501_000L) return 3;
+        if (nanos < 1_001_000L) return 4;
+        if (nanos < 2_001_000L) return 5;
+        long micros = nanos / 1_000L;
+        for (int i = 6; i < LATENCY_BUCKETS_US.length; i++) {
+            if (micros <= LATENCY_BUCKETS_US[i]) {
+                return i;
+            }
+        }
+        return LATENCY_BUCKETS_US.length;
     }
 
     @Override
@@ -697,6 +863,7 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
 
     private static native int nativeRegisterOperation(String type, String name);
     private static native int nativeOperationApiVersion();
+    private static native ByteBuffer nativeAcquireMetricCounters(int[] layoutOut);
     private static native void nativeRecordOperation(int slot, long durationNanos, boolean error);
     private static native boolean nativeRecordError(
             int slot,

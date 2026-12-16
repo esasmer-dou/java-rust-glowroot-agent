@@ -18,6 +18,7 @@ public final class HttpThreadStats {
     };
 
     private static volatile Counters counters;
+    private static volatile ThreadLocal<long[]> reusableBuffer;
     private static final Object LIFECYCLE_LOCK = new Object();
     private static boolean agentEnabledCpuTime;
     private static boolean agentEnabledContention;
@@ -36,7 +37,10 @@ public final class HttpThreadStats {
             Counters active = counters;
             // A micro start/stop must not initialize JVM management just to disable diagnostics.
             if (!required && active == null) return;
-            if (!required) counters = null;
+            if (!required) {
+                counters = null;
+                reusableBuffer = null;
+            }
             try {
                 ThreadMXBean threads = active != null ? active.threads() : ManagementFactory.getThreadMXBean();
                 com.sun.management.ThreadMXBean allocations = active != null
@@ -81,8 +85,12 @@ public final class HttpThreadStats {
                 // Unsupported or restricted JVM counters remain unavailable in trace detail.
             } finally {
                 if (required) {
+                    if (reusableBuffer == null) {
+                        reusableBuffer = new ThreadLocal<>();
+                    }
                     counters = active;
                 } else {
+                    reusableBuffer = null;
                     agentEnabledCpuTime = false;
                     agentEnabledContention = false;
                     agentEnabledAllocatedMemory = false;
@@ -123,19 +131,39 @@ public final class HttpThreadStats {
         return beginWithCounters(active, includeContention);
     }
 
+    /** Returns a finished or unused 5-element counter buffer to the current thread's cache. */
+    public static void recycle(Object value) {
+        if (!(value instanceof long[] buffer) || buffer.length != 5) return;
+        ThreadLocal<long[]> pool = reusableBuffer;
+        if (pool != null) {
+            pool.set(buffer);
+        }
+    }
+
     private static long[] beginWithCounters(Counters active, boolean includeContention) {
         try {
             ThreadMXBean threads = active.threads();
             long threadId = Thread.currentThread().threadId();
             ThreadInfo info = includeContention && active.contentionEnabled()
                     ? threads.getThreadInfo(threadId, 0) : null;
-            return new long[] {
-                    threadId,
-                    active.cpuEnabled() ? threads.getCurrentThreadCpuTime() : UNAVAILABLE,
-                    info == null ? UNAVAILABLE : info.getBlockedTime(),
-                    info == null ? UNAVAILABLE : info.getWaitedTime(),
-                    active.allocEnabled() ? active.allocations().getCurrentThreadAllocatedBytes() : UNAVAILABLE
-            };
+            long[] buffer = null;
+            ThreadLocal<long[]> pool = reusableBuffer;
+            if (pool != null) {
+                buffer = pool.get();
+                if (buffer != null) {
+                    pool.set(null);
+                }
+            }
+            if (buffer == null) {
+                buffer = new long[5];
+            }
+            buffer[THREAD_ID] = threadId;
+            buffer[CPU_NANOS] = active.cpuEnabled() ? threads.getCurrentThreadCpuTime() : UNAVAILABLE;
+            buffer[BLOCKED_MILLIS] = info == null ? UNAVAILABLE : info.getBlockedTime();
+            buffer[WAITED_MILLIS] = info == null ? UNAVAILABLE : info.getWaitedTime();
+            buffer[ALLOCATED_BYTES] = active.allocEnabled()
+                    ? active.allocations().getCurrentThreadAllocatedBytes() : UNAVAILABLE;
+            return buffer;
         } catch (RuntimeException | LinkageError ignored) {
             return null;
         }

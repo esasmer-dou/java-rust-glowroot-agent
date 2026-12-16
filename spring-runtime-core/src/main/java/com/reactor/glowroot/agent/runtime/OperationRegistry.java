@@ -1,11 +1,11 @@
 package com.reactor.glowroot.agent.runtime;
 
-/** Bounded open-addressed snapshot lookup: zero composite-key or nested-map overhead on hot calls. */
+/** Bounded open-addressed snapshot lookup with lazy table growth and identity fast-path. */
 public final class OperationRegistry {
     private final OperationTelemetrySink sink;
     private final String type;
     private final int capacity;
-    private final int mask;
+    private final int maxTableSize;
     private volatile OperationTable table;
 
     public OperationRegistry(OperationTelemetrySink sink, String type, int capacity) {
@@ -13,10 +13,15 @@ public final class OperationRegistry {
         this.sink = sink;
         this.type = type;
         this.capacity = capacity;
-        int tableSize = 2;
-        while (tableSize < capacity * 2) tableSize <<= 1;
-        this.mask = tableSize - 1;
-        this.table = new OperationTable(new String[tableSize], new String[tableSize], new NativeOperation[tableSize], 0);
+        int maxCap = 2;
+        while (maxCap < capacity * 2) maxCap <<= 1;
+        this.maxTableSize = maxCap;
+        int initialCap = Math.min(16, maxCap);
+        this.table = new OperationTable(
+                new String[initialCap],
+                new String[initialCap],
+                new NativeOperation[initialCap],
+                0);
     }
 
     public NativeOperation operation(String service, String method) {
@@ -27,11 +32,14 @@ public final class OperationRegistry {
         return snapshot.size >= capacity ? NativeOperation.NOOP : register(service, method);
     }
 
-    private NativeOperation find(OperationTable snapshot, String service, String method) {
+    private static NativeOperation find(OperationTable snapshot, String service, String method) {
+        int mask = snapshot.mask;
         int index = spreadHash(service, method) & mask;
         String entryService;
         while ((entryService = snapshot.services[index]) != null) {
-            if (entryService.equals(service) && snapshot.methods[index].equals(method)) {
+            String entryMethod = snapshot.methods[index];
+            if ((entryService == service && entryMethod == method)
+                    || (entryService.equals(service) && entryMethod.equals(method))) {
                 return snapshot.operations[index];
             }
             index = (index + 1) & mask;
@@ -45,18 +53,43 @@ public final class OperationRegistry {
         if (found != null) return found;
         if (snapshot.size >= capacity || service.length() + method.length() > 254) return NativeOperation.NOOP;
 
-        int index = spreadHash(service, method) & mask;
-        while (snapshot.services[index] != null) {
-            index = (index + 1) & mask;
-        }
         NativeOperation operation = NativeOperation.register(sink, type, service + "#" + method);
-        String[] nextServices = snapshot.services.clone();
-        String[] nextMethods = snapshot.methods.clone();
-        NativeOperation[] nextOps = snapshot.operations.clone();
+        int nextSize = snapshot.size + 1;
+        String[] nextServices;
+        String[] nextMethods;
+        NativeOperation[] nextOps;
+        int nextMask;
+        if (nextSize * 2 > snapshot.services.length && snapshot.services.length < maxTableSize) {
+            int newCap = Math.min(snapshot.services.length << 1, maxTableSize);
+            nextMask = newCap - 1;
+            nextServices = new String[newCap];
+            nextMethods = new String[newCap];
+            nextOps = new NativeOperation[newCap];
+            for (int i = 0; i < snapshot.services.length; i++) {
+                String existingService = snapshot.services[i];
+                if (existingService != null) {
+                    String existingMethod = snapshot.methods[i];
+                    int idx = spreadHash(existingService, existingMethod) & nextMask;
+                    while (nextServices[idx] != null) idx = (idx + 1) & nextMask;
+                    nextServices[idx] = existingService;
+                    nextMethods[idx] = existingMethod;
+                    nextOps[idx] = snapshot.operations[i];
+                }
+            }
+        } else {
+            nextMask = snapshot.mask;
+            nextServices = snapshot.services.clone();
+            nextMethods = snapshot.methods.clone();
+            nextOps = snapshot.operations.clone();
+        }
+        int index = spreadHash(service, method) & nextMask;
+        while (nextServices[index] != null) {
+            index = (index + 1) & nextMask;
+        }
         nextServices[index] = service;
         nextMethods[index] = method;
         nextOps[index] = operation;
-        table = new OperationTable(nextServices, nextMethods, nextOps, snapshot.size + 1);
+        table = new OperationTable(nextServices, nextMethods, nextOps, nextSize);
         return operation;
     }
 
@@ -70,12 +103,14 @@ public final class OperationRegistry {
         final String[] methods;
         final NativeOperation[] operations;
         final int size;
+        final int mask;
 
         OperationTable(String[] services, String[] methods, NativeOperation[] operations, int size) {
             this.services = services;
             this.methods = methods;
             this.operations = operations;
             this.size = size;
+            this.mask = services.length - 1;
         }
     }
 }

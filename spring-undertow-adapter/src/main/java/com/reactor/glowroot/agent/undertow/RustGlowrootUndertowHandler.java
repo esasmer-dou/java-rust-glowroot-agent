@@ -72,12 +72,29 @@ final class RustGlowrootUndertowHandler implements HttpHandler {
             }
             int observation = telemetry.observation(status);
             if (observation == 0) return;
-            Object threadStatsStart = request.getAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
-            Object requestTraceValue = request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
-            request.removeAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
-            request.removeAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
-            if (!telemetry.shouldRecord(observation, status, durationNanos, error)) return;
+            Object threadStatsStart = null;
+            if (HttpThreadStats.isActive()) {
+                threadStatsStart = request.getAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
+                if (threadStatsStart != null) {
+                    request.removeAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE);
+                }
+            }
+            Object requestTraceValue = null;
+            if (HttpRequestTraceState.isEnabled()) {
+                requestTraceValue = request.getAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
+                if (requestTraceValue != null) {
+                    request.removeAttribute(HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE);
+                }
+            }
+            if (!telemetry.shouldRecord(observation, status, durationNanos, error)) {
+                HttpThreadStats.recycle(threadStatsStart);
+                return;
+            }
             boolean detail = telemetry.shouldRecordDetail(observation, status, durationNanos, error);
+            if (!detail && threadStatsStart != null) {
+                HttpThreadStats.recycle(threadStatsStart);
+                threadStatsStart = null;
+            }
             telemetry.record(
                     observation,
                     detail ? exchange.getRequestMethod().toString() : "",
