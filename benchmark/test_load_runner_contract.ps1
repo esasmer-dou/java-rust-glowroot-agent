@@ -225,7 +225,7 @@ Assert-Contains $workflow '-SkipBuild:\$skipBuild' `
         "A reused REST artifact must rebuild protocol images on the fresh runner."
 Assert-Contains $workflow 'repository: esasmer-dou/rust-java-rest\s+ref: [0-9a-f]{40}\s' `
         "The production workflow must pin the coordinated Rust-Java REST commit, not a mutable branch."
-Assert-Contains $workflow '-RequiredRestVersion "4\.15\.0"' `
+Assert-Contains $workflow '-RequiredRestVersion "4\.16\.0"' `
         "The production workflow must reject a different Rust-Java REST release."
 Assert-Contains $workflow '-RequiredRestNativeRevision ' `
         "The production workflow must reject ABI-compatible but stale native binaries."

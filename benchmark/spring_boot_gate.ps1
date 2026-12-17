@@ -4,7 +4,7 @@ param(
     [string] $ApplicationKind = "spring-boot",
     [ValidateSet("tomcat", "jetty", "undertow", "reactor-netty")]
     [string] $ServletContainer = "tomcat",
-    [string] $RequiredRestVersion = "4.15.0",
+    [string] $RequiredRestVersion = "4.16.0",
     [int] $RequiredRestNativeAbi = 29,
     [string] $RequiredRestNativeRevision = "",
     [int] $PairRepeats = 3,
