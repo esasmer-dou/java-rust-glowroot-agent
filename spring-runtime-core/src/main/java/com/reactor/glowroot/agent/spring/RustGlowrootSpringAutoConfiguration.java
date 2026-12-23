@@ -68,6 +68,7 @@ public class RustGlowrootSpringAutoConfiguration {
 
         @Override
         public void afterSingletonsInstantiated() {
+            com.reactor.glowroot.agent.runtime.NativeRuntimeMetricsBridge.registerIfAbsent();
             telemetry.activate();
         }
     }

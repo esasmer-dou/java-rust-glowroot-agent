@@ -10,7 +10,7 @@ param(
     [string] $EvidenceRoot,
     [Parameter(Mandatory)]
     [string] $OutputPath,
-    [string] $RequiredRestVersion = "4.16.0",
+    [string] $RequiredRestVersion = "4.17.0",
     [int] $RequiredRestNativeAbi = 29
 )
 
