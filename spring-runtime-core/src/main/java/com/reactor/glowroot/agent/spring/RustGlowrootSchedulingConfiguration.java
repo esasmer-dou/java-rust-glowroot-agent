@@ -4,17 +4,17 @@ import com.reactor.glowroot.agent.runtime.NativeTelemetry;
 import com.reactor.glowroot.agent.scheduling.TelemetryTaskScheduler;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ListableBeanFactory;
-import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.SchedulingConfigurer;
 import org.springframework.scheduling.config.ScheduledTaskRegistrar;
 import org.springframework.scheduling.config.TaskSchedulerRouter;
 
-@AutoConfiguration(after = RustGlowrootSpringAutoConfiguration.class)
+@Configuration(proxyBeanMethods = false)
 @ConditionalOnClass(name = "org.springframework.scheduling.annotation.SchedulingConfigurer")
 @ConditionalOnBean(
         value = NativeTelemetry.class,

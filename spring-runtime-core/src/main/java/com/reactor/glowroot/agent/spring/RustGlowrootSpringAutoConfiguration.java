@@ -59,6 +59,18 @@ public class RustGlowrootSpringAutoConfiguration {
         }
     }
 
+    /** Imports scheduling instrumentation only when Spring's @EnableScheduling processor is registered. */
+    @Configuration(proxyBeanMethods = false)
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnClass(
+            name = "org.springframework.scheduling.annotation.SchedulingConfigurer")
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnBean(
+            name = "org.springframework.context.annotation.internalScheduledAnnotationProcessor")
+    @ConditionalOnProperty(
+            prefix = "reactor.glowroot.scheduler", name = "enabled",
+            havingValue = "true", matchIfMissing = true)
+    @org.springframework.context.annotation.Import(RustGlowrootSchedulingConfiguration.class)
+    static class SchedulingBridgeConfiguration {}
+
     private static final class JmxBridgeEnabledCondition implements Condition {
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
