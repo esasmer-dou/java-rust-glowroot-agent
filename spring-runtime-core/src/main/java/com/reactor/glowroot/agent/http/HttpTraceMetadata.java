@@ -4,13 +4,13 @@ package com.reactor.glowroot.agent.http;
 public final class HttpTraceMetadata {
 
     public static final String CONTROLLER_ATTRIBUTE =
-            HttpTraceMetadata.class.getName() + ".controller";
+            "com.reactor.glowroot.agent.http.HttpTraceMetadata.controller";
     public static final String ERROR_ATTRIBUTE =
-            HttpTraceMetadata.class.getName() + ".error";
+            "com.reactor.glowroot.agent.http.HttpTraceMetadata.error";
     public static final String THREAD_STATS_ATTRIBUTE =
-            HttpTraceMetadata.class.getName() + ".thread-stats";
+            "com.reactor.glowroot.agent.http.HttpTraceMetadata.thread-stats";
     public static final String REQUEST_TRACE_STATE_ATTRIBUTE =
-            HttpTraceMetadata.class.getName() + ".request-trace-state";
+            "com.reactor.glowroot.agent.http.HttpTraceMetadata.request-trace-state";
 
     private HttpTraceMetadata() {}
 }

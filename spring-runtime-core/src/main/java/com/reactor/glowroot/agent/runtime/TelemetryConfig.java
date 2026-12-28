@@ -147,10 +147,7 @@ public record TelemetryConfig(
      * @return validated process configuration
      */
     public static TelemetryConfig fromSystemProperties() {
-        return from(key -> {
-            String value = System.getProperty(key);
-            return value == null ? System.getenv(environmentKey(key)) : value;
-        });
+        return from(NativeLibraryLoader.DEFAULT_PROPERTIES);
     }
 
     /**
@@ -174,6 +171,10 @@ public record TelemetryConfig(
         if (hostname == null || hostname.isBlank()) {
             hostname = "unknown-host";
         }
+        String agentVersion = value(resolver, PREFIX + "agent.version", null);
+        if (agentVersion == null) {
+            agentVersion = implementationVersion();
+        }
         return new TelemetryConfig(
                 value(resolver, PREFIX + "collector.address", "http://127.0.0.1:8181"),
                 value(resolver, PREFIX + "agent.id", ""),
@@ -181,7 +182,7 @@ public record TelemetryConfig(
                 hostname,
                 System.getProperty("java.version", "unknown"),
                 System.getProperty("java.vm.name", "unknown"),
-                value(resolver, PREFIX + "agent.version", implementationVersion()),
+                agentVersion,
                 ProcessHandle.current().pid(),
                 longValue(resolver, PREFIX + "process-start-time-ms", PROCESS_START_FALLBACK_MS),
                 intValue(resolver, PREFIX + "export.interval-ms", 60_000),
@@ -203,7 +204,7 @@ public record TelemetryConfig(
 
     private static String implementationVersion() {
         String version = TelemetryConfig.class.getPackage().getImplementationVersion();
-        return "java-rust-glowroot-agent/" + (version == null || version.isBlank() ? "dev" : version);
+        return "java-rust-glowroot-agent/".concat(version == null || version.isBlank() ? "dev" : version);
     }
 
     private static String value(Function<String, String> resolver, String key, String fallback) {

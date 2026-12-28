@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.12.0 - 2026-12-28
+
+Eliminates eager JMX, JUL, MVC, and scheduling class loading across the agent and Spring adapters while keeping ABI 6.
+
+- **Conditional JMX & Scheduling:** Defers MXBean/JMX registration and scheduling beans until enabled (-118 JMX classes).
+- **Lean Auto-Configuration:** Moves MVC/Tomcat/Undertow/Jetty beans into lazy holders with build-time metadata filtering.
+- **Measured OpenJ9 Gains:** Cuts Spring micro startup by 188 classes (-31.3 MiB peak RSS) and standalone RSS by 13.9 MiB.
+
+ABI 6 uyumluluğunu koruyarak agent ve Spring adapter'larında gereksiz JMX, JUL, MVC ve zamanlama sınıf yükünü kaldırır.
+
+- **Koşullu JMX ve Zamanlama:** MXBean kaydını ve zamanlama bean'lerini yalnızca etkinse yükler (-118 JMX sınıfı).
+- **Yalın Auto-Configuration:** MVC/Tomcat/Undertow/Jetty bean'lerini lazy holder'a alır ve derleme metadata filtresi ekler.
+- **Ölçülü OpenJ9 Kazancı:** Spring micro açılışında 188 sınıf (-31,3 MiB tepe RSS) ve standalone RSS'te 13,9 MiB düşüş.
+
 ## 0.11.0 - 2026-12-23
 
 Exposes native runtime metrics over JMX, adds hot-path allocation budgets, and bundles hardened v4.17.0 native exporters on ABI 6.

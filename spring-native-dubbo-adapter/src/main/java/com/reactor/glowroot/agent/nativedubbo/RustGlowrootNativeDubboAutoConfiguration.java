@@ -11,7 +11,7 @@ import org.springframework.context.annotation.Bean;
 
 @AutoConfiguration(after = RustGlowrootSpringAutoConfiguration.class,
         beforeName = "com.reactor.rust.dubbo.spring.RustDubboAutoConfiguration")
-@ConditionalOnClass(DubboProviderTelemetry.class)
+@ConditionalOnClass(name = "com.reactor.rust.dubbo.runtime.DubboProviderTelemetry")
 @ConditionalOnProperty(prefix = "reactor.glowroot", name = "enabled", havingValue = "true")
 public class RustGlowrootNativeDubboAutoConfiguration {
     @Bean

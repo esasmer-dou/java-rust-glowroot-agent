@@ -27,14 +27,16 @@ public final class RustGlowrootAgent {
     static void start(String agentArgs) {
         long startedAt = System.currentTimeMillis();
         setIfAbsent(PROCESS_START_TIME, Long.toString(startedAt));
-        setIfAbsent(AGENT_VERSION, implementationVersion());
+        if (System.getProperty(AGENT_VERSION) == null) {
+            System.setProperty(AGENT_VERSION, implementationVersion());
+        }
         applyArguments(agentArgs);
         setIfNoExternalOverride(ENABLED, "true");
     }
 
     private static String implementationVersion() {
         String version = RustGlowrootAgent.class.getPackage().getImplementationVersion();
-        return "java-rust-glowroot-agent/" + (version == null || version.isBlank() ? "dev" : version);
+        return "java-rust-glowroot-agent/".concat(version == null || version.isBlank() ? "dev" : version);
     }
 
     private static void setIfAbsent(String key, String value) {

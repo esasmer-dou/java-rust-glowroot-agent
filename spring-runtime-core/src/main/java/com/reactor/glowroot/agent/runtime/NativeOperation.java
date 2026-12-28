@@ -1,5 +1,8 @@
 package com.reactor.glowroot.agent.runtime;
 
+import java.util.concurrent.CompletionStage;
+import java.util.function.BiConsumer;
+
 /** Register once, then time synchronous work using a primitive token without per-call allocation. */
 public final class NativeOperation {
     private static final class FailureMarker {
@@ -48,23 +51,50 @@ public final class NativeOperation {
 
     public Runnable wrap(Runnable task) {
         if (sink == null) return task;
-        return () -> {
-            long startedAt = start();
-            try {
-                task.run();
-            } catch (RuntimeException | Error error) {
-                failure(startedAt, error);
-                throw error;
-            }
-            success(startedAt);
-        };
+        return new WrappedRunnable(this, task);
     }
 
     /** Observe actual async completion without replacing the caller's future or adding an executor. */
-    public <T> java.util.concurrent.CompletionStage<T> observe(
-            long startedAt, java.util.concurrent.CompletionStage<T> stage) {
+    public <T> CompletionStage<T> observe(long startedAt, CompletionStage<T> stage) {
         java.util.Objects.requireNonNull(stage, "stage");
-        if (sink != null) stage.whenComplete((value, error) -> complete(startedAt, error));
+        if (sink != null) stage.whenComplete(new CompletionObserver<T>(this, startedAt));
         return stage;
+    }
+
+    private static final class WrappedRunnable implements Runnable {
+        private final NativeOperation operation;
+        private final Runnable task;
+
+        private WrappedRunnable(NativeOperation operation, Runnable task) {
+            this.operation = operation;
+            this.task = task;
+        }
+
+        @Override
+        public void run() {
+            long startedAt = operation.start();
+            try {
+                task.run();
+            } catch (RuntimeException | Error error) {
+                operation.failure(startedAt, error);
+                throw error;
+            }
+            operation.success(startedAt);
+        }
+    }
+
+    private static final class CompletionObserver<T> implements BiConsumer<T, Throwable> {
+        private final NativeOperation operation;
+        private final long startedAt;
+
+        private CompletionObserver(NativeOperation operation, long startedAt) {
+            this.operation = operation;
+            this.startedAt = startedAt;
+        }
+
+        @Override
+        public void accept(T value, Throwable error) {
+            operation.complete(startedAt, error);
+        }
     }
 }

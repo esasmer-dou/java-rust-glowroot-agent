@@ -5,11 +5,14 @@ import java.io.FileNotFoundException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 final class NativeLibraryLoader {
@@ -17,7 +20,8 @@ final class NativeLibraryLoader {
     private static final String PATH_PROPERTY = "reactor.glowroot.native.path";
     private static final String EXTRACT_PROPERTY = "reactor.glowroot.native.extract-dir";
     private static final String EXTRACT_ENV = "REACTOR_GLOWROOT_NATIVE_EXTRACT_DIR";
-    private static final Function<String, String> DEFAULT_PROPERTIES = new DefaultProperties();
+    static final Function<String, String> DEFAULT_PROPERTIES = new DefaultProperties();
+    private static final AtomicLong TEMP_SEQUENCE = new AtomicLong();
     private static boolean loaded;
 
     private NativeLibraryLoader() {}
@@ -44,11 +48,11 @@ final class NativeLibraryLoader {
         }
 
         String resource = platformResource();
-        String platform = resource.contains("windows-x64") ? "windows-x64" : "linux-x64";
+        String hashKey = resource.contains("windows-x64") ? "windows-x64.sha256" : "linux-x64.sha256";
         Properties provenance = loadProvenance(resource);
         require(provenance, "schema", "1");
         require(provenance, "glowroot.abi", Integer.toString(NativeTelemetry.EXPECTED_GLOWROOT_ABI));
-        String expectedHash = required(provenance, platform + ".sha256");
+        String expectedHash = required(provenance, hashKey);
         Path directory = extractionRoot(properties).resolve(expectedHash.substring(0, 16));
         String fileName = resource.substring(resource.lastIndexOf('/') + 1);
         Path library = directory.resolve(fileName);
@@ -103,16 +107,31 @@ final class NativeLibraryLoader {
             Path directory,
             Path library,
             String fileName) throws IOException {
-        Path temporary = Files.createTempFile(directory, fileName, ".tmp");
+        Path temporary = null;
+        OutputStream output = null;
+        long pid = ProcessHandle.current().pid();
+        for (int attempt = 0; attempt < 32; attempt++) {
+            StringBuilder tempName = new StringBuilder(fileName.length() + 48);
+            tempName.append(fileName).append('.').append(pid).append('.')
+                    .append(System.nanoTime()).append('.').append(TEMP_SEQUENCE.incrementAndGet()).append(".tmp");
+            Path candidate = directory.resolve(tempName.toString());
+            try {
+                output = Files.newOutputStream(candidate, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                temporary = candidate;
+                break;
+            } catch (FileAlreadyExistsException collision) {
+                if (attempt == 31) throw collision;
+            }
+        }
         try {
             PureSha256 digest = new PureSha256();
-            try (InputStream input = resource(resource); OutputStream output = Files.newOutputStream(temporary)) {
+            try (InputStream input = resource(resource); OutputStream out = output) {
                 byte[] buffer = new byte[16 * 1024];
                 int read;
                 while ((read = input.read(buffer)) >= 0) {
                     if (read == 0) continue;
                     digest.update(buffer, 0, read);
-                    output.write(buffer, 0, read);
+                    out.write(buffer, 0, read);
                 }
             }
             String actualHash = digest.digestHex();
@@ -128,7 +147,7 @@ final class NativeLibraryLoader {
                 Files.move(temporary, library, StandardCopyOption.REPLACE_EXISTING);
             }
         } finally {
-            Files.deleteIfExists(temporary);
+            if (temporary != null) Files.deleteIfExists(temporary);
         }
     }
 

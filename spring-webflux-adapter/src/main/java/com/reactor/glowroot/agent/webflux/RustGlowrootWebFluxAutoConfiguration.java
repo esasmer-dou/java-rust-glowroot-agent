@@ -11,13 +11,14 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
-import org.springframework.web.reactive.DispatcherHandler;
-import org.springframework.web.server.WebFilter;
 
 /** Activates the optional container-independent WebFlux HTTP boundary. */
 @AutoConfiguration(after = RustGlowrootSpringAutoConfiguration.class)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE)
-@ConditionalOnClass({WebFilter.class, DispatcherHandler.class})
+@ConditionalOnClass(name = {
+        "org.springframework.web.server.WebFilter",
+        "org.springframework.web.reactive.DispatcherHandler"
+})
 @ConditionalOnBean(NativeTelemetry.class)
 @ConditionalOnProperty(
         prefix = "reactor.glowroot.spring",

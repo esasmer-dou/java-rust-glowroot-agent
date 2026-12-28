@@ -110,7 +110,18 @@ public final class RustGlowrootDubboProviderFilter implements Filter, Filter.Lis
         if (invocation.get(KEY) instanceof Observation observation) observation.complete(error);
     }
 
-    private record Binding(NativeTelemetry owner, OperationRegistry registry) {}
+    private static final class Binding {
+        private final NativeTelemetry owner;
+        private final OperationRegistry registry;
+
+        private Binding(NativeTelemetry owner, OperationRegistry registry) {
+            this.owner = owner;
+            this.registry = registry;
+        }
+
+        private NativeTelemetry owner() { return owner; }
+        private OperationRegistry registry() { return registry; }
+    }
 
     private static final class SyncPending {
         Invocation invocation;

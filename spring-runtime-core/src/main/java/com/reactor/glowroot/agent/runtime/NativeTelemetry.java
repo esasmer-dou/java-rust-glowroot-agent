@@ -35,8 +35,110 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
     private static final class DirectCounterSlabAccess {
         static final VarHandle LONG_ARRAY_VIEW =
                 MethodHandles.byteBufferViewVarHandle(long[].class, ByteOrder.nativeOrder());
+        static volatile CounterSlab counterSlab;
 
         private DirectCounterSlabAccess() {}
+
+        static void ensureAcquired() {
+            if (counterSlab != null) return;
+            int[] layout = new int[12];
+            ByteBuffer buf;
+            try {
+                buf = nativeAcquireMetricCounters(layout);
+            } catch (UnsatisfiedLinkError olderNative) {
+                return;
+            }
+            if (buf == null || !buf.isDirect()) return;
+            if (layout[0] != COUNTER_SLAB_MAGIC || layout[1] != COUNTER_SLAB_VERSION) return;
+            int stride = layout[2];
+            int baseSlots = layout[3];
+            int shardedSlots = layout[4];
+            int stripeCount = layout[5];
+            int durationOff = layout[6];
+            int errorsOff = layout[7];
+            int bucketsOff = layout[8];
+            boolean tracesEnabled = layout[9] != 0;
+            long slowNanos = (Integer.toUnsignedLong(layout[11]) << 32)
+                    | Integer.toUnsignedLong(layout[10]);
+            if (stride <= 0 || (stride & 7) != 0 || baseSlots <= 0
+                    || shardedSlots < 0 || shardedSlots > baseSlots
+                    || stripeCount <= 0 || Integer.bitCount(stripeCount) != 1
+                    || durationOff < 0 || (durationOff & 7) != 0
+                    || errorsOff < 0 || (errorsOff & 7) != 0
+                    || bucketsOff < 0 || (bucketsOff & 7) != 0
+                    || durationOff + 8 > stride || errorsOff + 8 > stride
+                    || bucketsOff + (LATENCY_BUCKETS_US.length + 1) * 8 > stride) {
+                return;
+            }
+            long totalSlots = (long) baseSlots + (long) shardedSlots * (stripeCount - 1L);
+            if (totalSlots * stride > buf.capacity()) {
+                return;
+            }
+            counterSlab = new CounterSlab(
+                    buf,
+                    stride,
+                    baseSlots,
+                    shardedSlots,
+                    stripeCount - 1,
+                    durationOff,
+                    errorsOff,
+                    bucketsOff,
+                    tracesEnabled,
+                    slowNanos);
+        }
+
+        static boolean tryRecordOperationOk(int slot, long nanos) {
+            CounterSlab slab = counterSlab;
+            if (slab != null
+                    && (!slab.tracesEnabled || nanos < slab.slowThresholdNanos)
+                    && slot < slab.baseSlots) {
+                recordDirectOk(slab, slot, nanos);
+                return true;
+            }
+            return false;
+        }
+
+        static boolean tryRecordHttp(int slot, int status, long durationNanos, int sampleWeight) {
+            CounterSlab slab = counterSlab;
+            if (slab != null && slot < slab.baseSlots) {
+                long nanos = durationNanos <= 0L ? 0L : durationNanos;
+                if (status < 500) {
+                    if (!slab.tracesEnabled || (sampleWeight <= 0 && nanos < slab.slowThresholdNanos)) {
+                        recordDirectOk(slab, slot, nanos);
+                        return true;
+                    }
+                } else if (!slab.tracesEnabled) {
+                    recordDirectError(slab, slot, nanos);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static void recordDirectOk(CounterSlab slab, int slot, long nanos) {
+            int stripe = ((int) Thread.currentThread().threadId()) & slab.stripeMask;
+            int index = (stripe == 0 || slot >= slab.shardedSlots)
+                    ? slot
+                    : slab.baseSlots + (stripe - 1) * slab.shardedSlots + slot;
+            int base = index * slab.strideBytes;
+            ByteBuffer buf = slab.buffer;
+            long prevDur = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.durationOffset, nanos);
+            int bucket = latencyBucketForNanos(nanos);
+            long prevBucket = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.bucketsOffset + (bucket << 3), 1L);
+        }
+
+        private static void recordDirectError(CounterSlab slab, int slot, long nanos) {
+            int stripe = ((int) Thread.currentThread().threadId()) & slab.stripeMask;
+            int index = (stripe == 0 || slot >= slab.shardedSlots)
+                    ? slot
+                    : slab.baseSlots + (stripe - 1) * slab.shardedSlots + slot;
+            int base = index * slab.strideBytes;
+            ByteBuffer buf = slab.buffer;
+            long prevErr = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.errorsOffset, 1L);
+            long prevDur = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.durationOffset, nanos);
+            int bucket = latencyBucketForNanos(nanos);
+            long prevBucket = (long) LONG_ARRAY_VIEW.getAndAdd(buf, base + slab.bucketsOffset + (bucket << 3), 1L);
+        }
     }
     private static final class CounterSlab {
         final ByteBuffer buffer;
@@ -77,7 +179,6 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
     private static volatile NativeTelemetry current;
     private static volatile boolean operationsSupported;
     private static volatile boolean completionSupported;
-    private static volatile CounterSlab counterSlab;
     private NativeTelemetry previous;
     private static final Object LIFECYCLE_LOCK = new Object();
     private static int references;
@@ -245,8 +346,8 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
                         config.errorMaxFrames(),
                         config.errorMaxBytes()
             );
-            if (DIRECT_COUNTER_SLAB_ENABLED && counterSlab == null) {
-                tryAcquireMetricCounters();
+            if (DIRECT_COUNTER_SLAB_ENABLED) {
+                DirectCounterSlabAccess.ensureAcquired();
             }
             nativeStart();
             if (firstReference) {
@@ -331,15 +432,9 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
     public void recordOperation(int slot, long durationNanos, Throwable error) {
         if (closed || slot < 0 || !operationsSupported) return;
         long nanos = durationNanos <= 0L ? 0L : durationNanos;
-        if (DIRECT_COUNTER_SLAB_ENABLED) {
-            CounterSlab slab = counterSlab;
-            if (error == null
-                    && slab != null
-                    && (!slab.tracesEnabled || nanos < slab.slowThresholdNanos)
-                    && slot < slab.baseSlots) {
-                recordDirectOk(slab, slot, nanos);
-                return;
-            }
+        if (DIRECT_COUNTER_SLAB_ENABLED && error == null
+                && DirectCounterSlabAccess.tryRecordOperationOk(slot, nanos)) {
+            return;
         }
         nativeRecordOperation(slot, nanos, error != null);
         if (error != null) recordError(slot, durationNanos, error);
@@ -355,20 +450,9 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
      */
     public void recordHttp(int slot, int status, long durationNanos, int sampleWeight) {
         if (closed || slot < 0) return;
-        if (DIRECT_COUNTER_SLAB_ENABLED) {
-            CounterSlab slab = counterSlab;
-            if (slab != null && slot < slab.baseSlots) {
-                long nanos = durationNanos <= 0L ? 0L : durationNanos;
-                if (status < 500) {
-                    if (!slab.tracesEnabled || (sampleWeight <= 0 && nanos < slab.slowThresholdNanos)) {
-                        recordDirectOk(slab, slot, nanos);
-                        return;
-                    }
-                } else if (!slab.tracesEnabled) {
-                    recordDirectError(slab, slot, nanos);
-                    return;
-                }
-            }
+        if (DIRECT_COUNTER_SLAB_ENABLED
+                && DirectCounterSlabAccess.tryRecordHttp(slot, status, durationNanos, sampleWeight)) {
+            return;
         }
         nativeRecordHttp(slot, status, durationNanos, sampleWeight);
     }
@@ -384,84 +468,6 @@ public final class NativeTelemetry implements AutoCloseable, HttpTelemetrySink, 
             // Additive export: older ABI 6 binaries retain the existing safe path.
             HttpTelemetrySink.super.recordHttpCompletion(slot, status, durationNanos, sampleWeight, error);
         }
-    }
-
-    private static void tryAcquireMetricCounters() {
-        int[] layout = new int[12];
-        ByteBuffer buf;
-        try {
-            buf = nativeAcquireMetricCounters(layout);
-        } catch (UnsatisfiedLinkError olderNative) {
-            return;
-        }
-        if (buf == null || !buf.isDirect()) return;
-        if (layout[0] != COUNTER_SLAB_MAGIC || layout[1] != COUNTER_SLAB_VERSION) return;
-        int stride = layout[2];
-        int baseSlots = layout[3];
-        int shardedSlots = layout[4];
-        int stripeCount = layout[5];
-        int durationOff = layout[6];
-        int errorsOff = layout[7];
-        int bucketsOff = layout[8];
-        boolean tracesEnabled = layout[9] != 0;
-        long slowNanos = (Integer.toUnsignedLong(layout[11]) << 32)
-                | Integer.toUnsignedLong(layout[10]);
-        if (stride <= 0 || (stride & 7) != 0 || baseSlots <= 0
-                || shardedSlots < 0 || shardedSlots > baseSlots
-                || stripeCount <= 0 || Integer.bitCount(stripeCount) != 1
-                || durationOff < 0 || (durationOff & 7) != 0
-                || errorsOff < 0 || (errorsOff & 7) != 0
-                || bucketsOff < 0 || (bucketsOff & 7) != 0
-                || durationOff + 8 > stride || errorsOff + 8 > stride
-                || bucketsOff + (LATENCY_BUCKETS_US.length + 1) * 8 > stride) {
-            return;
-        }
-        long totalSlots = (long) baseSlots + (long) shardedSlots * (stripeCount - 1L);
-        if (totalSlots * stride > buf.capacity()) {
-            return;
-        }
-        counterSlab = new CounterSlab(
-                buf,
-                stride,
-                baseSlots,
-                shardedSlots,
-                stripeCount - 1,
-                durationOff,
-                errorsOff,
-                bucketsOff,
-                tracesEnabled,
-                slowNanos);
-    }
-
-    @SuppressWarnings("unused")
-    private static void recordDirectOk(CounterSlab slab, int slot, long nanos) {
-        int stripe = ((int) Thread.currentThread().threadId()) & slab.stripeMask;
-        int index = (stripe == 0 || slot >= slab.shardedSlots)
-                ? slot
-                : slab.baseSlots + (stripe - 1) * slab.shardedSlots + slot;
-        int base = index * slab.strideBytes;
-        ByteBuffer buf = slab.buffer;
-        // Exact (ByteBuffer, int, long) -> long signature is required for OpenJ9 VarHandle intrinsics:
-        // discarding the return value as void triggers slow asType adaptation on OpenJ9 21.
-        VarHandle view = DirectCounterSlabAccess.LONG_ARRAY_VIEW;
-        long prevDur = (long) view.getAndAdd(buf, base + slab.durationOffset, nanos);
-        int bucket = latencyBucketForNanos(nanos);
-        long prevBucket = (long) view.getAndAdd(buf, base + slab.bucketsOffset + (bucket << 3), 1L);
-    }
-
-    @SuppressWarnings("unused")
-    private static void recordDirectError(CounterSlab slab, int slot, long nanos) {
-        int stripe = ((int) Thread.currentThread().threadId()) & slab.stripeMask;
-        int index = (stripe == 0 || slot >= slab.shardedSlots)
-                ? slot
-                : slab.baseSlots + (stripe - 1) * slab.shardedSlots + slot;
-        int base = index * slab.strideBytes;
-        ByteBuffer buf = slab.buffer;
-        VarHandle view = DirectCounterSlabAccess.LONG_ARRAY_VIEW;
-        long prevErr = (long) view.getAndAdd(buf, base + slab.errorsOffset, 1L);
-        long prevDur = (long) view.getAndAdd(buf, base + slab.durationOffset, nanos);
-        int bucket = latencyBucketForNanos(nanos);
-        long prevBucket = (long) view.getAndAdd(buf, base + slab.bucketsOffset + (bucket << 3), 1L);
     }
 
     static int latencyBucketForNanos(long nanos) {

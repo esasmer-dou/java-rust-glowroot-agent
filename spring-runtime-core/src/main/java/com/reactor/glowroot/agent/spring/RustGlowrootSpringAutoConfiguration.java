@@ -2,13 +2,17 @@ package com.reactor.glowroot.agent.spring;
 
 import com.reactor.glowroot.agent.runtime.NativeTelemetry;
 import com.reactor.glowroot.agent.runtime.TelemetryConfig;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
-import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.core.type.AnnotatedTypeMetadata;
 
 /**
  * Web-independent native telemetry lifecycle.
@@ -18,7 +22,6 @@ import org.springframework.beans.factory.SmartInitializingSingleton;
  * process, JVM, explicit SQL, error, and diagnostic telemetry without adding a web stack.</p>
  */
 @AutoConfiguration
-@Import(RustGlowrootSchedulingConfiguration.class)
 @ConditionalOnProperty(prefix = "reactor.glowroot", name = "enabled", havingValue = "true")
 public class RustGlowrootSpringAutoConfiguration {
 
@@ -45,6 +48,37 @@ public class RustGlowrootSpringAutoConfiguration {
         return new TelemetryActivator(telemetry);
     }
 
+    /** Registers the optional JMX bridge only when JMX is explicitly enabled; never boots MBeanServer in micro mode. */
+    @Configuration(proxyBeanMethods = false)
+    @Conditional(JmxBridgeEnabledCondition.class)
+    static class JmxBridgeConfiguration {
+        @Bean
+        @ConditionalOnMissingBean(name = "rustGlowrootNativeRuntimeMBeanRegistration")
+        SmartInitializingSingleton rustGlowrootNativeRuntimeMBeanRegistration() {
+            return new JmxBridgeRegistrar();
+        }
+    }
+
+    private static final class JmxBridgeEnabledCondition implements Condition {
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            Environment env = context.getEnvironment();
+            return isTrue(env.getProperty("spring.jmx.enabled"))
+                    || isTrue(env.getProperty("reactor.glowroot.jmx.enabled"));
+        }
+
+        private static boolean isTrue(String value) {
+            return value != null && "true".equalsIgnoreCase(value.trim());
+        }
+    }
+
+    private static final class JmxBridgeRegistrar implements SmartInitializingSingleton {
+        @Override
+        public void afterSingletonsInstantiated() {
+            com.reactor.glowroot.agent.runtime.NativeRuntimeMetricsBridge.registerIfAbsent();
+        }
+    }
+
     private static final class EnvironmentPropertyResolver
             implements java.util.function.Function<String, String> {
         private final Environment environment;
@@ -68,7 +102,6 @@ public class RustGlowrootSpringAutoConfiguration {
 
         @Override
         public void afterSingletonsInstantiated() {
-            com.reactor.glowroot.agent.runtime.NativeRuntimeMetricsBridge.registerIfAbsent();
             telemetry.activate();
         }
     }

@@ -12,7 +12,7 @@ import io.undertow.util.AttachmentKey;
 import jakarta.servlet.ServletRequest;
 
 /** Undertow root handler using one reusable completion listener per application. */
-final class RustGlowrootUndertowHandler implements HttpHandler {
+final class RustGlowrootUndertowHandler implements HttpHandler, ExchangeCompletionListener {
 
     private static final String ROUTE_ATTRIBUTE =
             "org.springframework.web.servlet.HandlerMapping.bestMatchingPattern";
@@ -21,7 +21,6 @@ final class RustGlowrootUndertowHandler implements HttpHandler {
 
     private final HttpHandler next;
     private final BoundedHttpTelemetry telemetry;
-    private final ExchangeCompletionListener completionListener = this::complete;
 
     RustGlowrootUndertowHandler(HttpHandler next, BoundedHttpTelemetry telemetry) {
         this.next = next;
@@ -30,7 +29,7 @@ final class RustGlowrootUndertowHandler implements HttpHandler {
 
     @Override
     public void handleRequest(HttpServerExchange exchange) throws Exception {
-        exchange.addExchangeCompleteListener(completionListener);
+        exchange.addExchangeCompleteListener(this);
         try {
             next.handleRequest(exchange);
         } catch (Exception error) {
@@ -42,7 +41,8 @@ final class RustGlowrootUndertowHandler implements HttpHandler {
         }
     }
 
-    private void complete(
+    @Override
+    public void exchangeEvent(
             HttpServerExchange exchange,
             ExchangeCompletionListener.NextListener nextListener) {
         try {

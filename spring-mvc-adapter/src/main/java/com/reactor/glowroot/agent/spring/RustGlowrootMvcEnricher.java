@@ -17,7 +17,6 @@ import org.springframework.web.context.request.RequestContextHolder;
 
 import java.lang.reflect.Method;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.BooleanSupplier;
 
 /** Adds bounded Spring controller and exception metadata without owning request timing. */
 final class RustGlowrootMvcEnricher
@@ -25,25 +24,32 @@ final class RustGlowrootMvcEnricher
 
     private static final int MAX_CONTROLLER_DESCRIPTORS = 512;
     private static final String CONTROLLER_LIMIT_EXCEEDED = "<controller-limit-exceeded>";
+    private static final RequestContextLookup CURRENT_LOOKUP = new RequestContextLookup();
 
     private final ConcurrentHashMap<Method, String> descriptors = new ConcurrentHashMap<>();
-    private final BooleanSupplier diagnosticsEnabled;
+    private final NativeTelemetry telemetry;
+    private final boolean staticDiagnosticsEnabled;
 
     RustGlowrootMvcEnricher() {
-        this(false);
+        this(null, false);
     }
 
     RustGlowrootMvcEnricher(boolean threadStatsEnabled) {
-        this(() -> threadStatsEnabled);
+        this(null, threadStatsEnabled);
     }
 
     RustGlowrootMvcEnricher(NativeTelemetry telemetry) {
-        this(telemetry::isDiagnosticsActive);
+        this(telemetry, false);
     }
 
-    private RustGlowrootMvcEnricher(BooleanSupplier diagnosticsEnabled) {
-        this.diagnosticsEnabled = diagnosticsEnabled;
-        HttpRequestTraceState.setCurrentLookup(RustGlowrootMvcEnricher::currentRequestTrace);
+    private RustGlowrootMvcEnricher(NativeTelemetry telemetry, boolean staticDiagnosticsEnabled) {
+        this.telemetry = telemetry;
+        this.staticDiagnosticsEnabled = staticDiagnosticsEnabled;
+        HttpRequestTraceState.setCurrentLookup(CURRENT_LOOKUP);
+    }
+
+    private boolean isDiagnosticsEnabled() {
+        return telemetry != null ? telemetry.isDiagnosticsActive() : staticDiagnosticsEnabled;
     }
 
     @Override
@@ -52,7 +58,7 @@ final class RustGlowrootMvcEnricher
             HttpServletResponse response,
             Object handler) {
         if (HttpThreadStats.isActive()
-                && diagnosticsEnabled.getAsBoolean()
+                && isDiagnosticsEnabled()
                 && request.getAttribute(HttpTraceMetadata.THREAD_STATS_ATTRIBUTE) == null) {
             request.setAttribute(
                     HttpTraceMetadata.THREAD_STATS_ATTRIBUTE,
@@ -122,12 +128,15 @@ final class RustGlowrootMvcEnricher
         }
     }
 
-    private static HttpRequestTraceState currentRequestTrace() {
-        RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
-        if (attributes == null) return null;
-        Object value = attributes.getAttribute(
-                HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE,
-                RequestAttributes.SCOPE_REQUEST);
-        return value instanceof HttpRequestTraceState state ? state : null;
+    private static final class RequestContextLookup implements HttpRequestTraceState.CurrentLookup {
+        @Override
+        public HttpRequestTraceState current() {
+            RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
+            if (attributes == null) return null;
+            Object value = attributes.getAttribute(
+                    HttpTraceMetadata.REQUEST_TRACE_STATE_ATTRIBUTE,
+                    RequestAttributes.SCOPE_REQUEST);
+            return value instanceof HttpRequestTraceState state ? state : null;
+        }
     }
 }

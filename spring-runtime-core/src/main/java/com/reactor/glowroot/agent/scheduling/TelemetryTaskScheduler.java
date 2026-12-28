@@ -24,14 +24,34 @@ public final class TelemetryTaskScheduler implements TaskScheduler {
     private Runnable observed(Runnable task) {
         // Spring already owns the method invocation; we do not scan or invoke methods reflectively.
         String name = task instanceof ScheduledMethodRunnable ? task.toString() : task.getClass().getName();
-        return new ObservedTask(task, NativeOperation.register(sink, "Scheduler", name).wrap(task));
+        NativeOperation operation = NativeOperation.register(sink, "Scheduler", name);
+        return operation.isEnabled() ? new ObservedTask(task, operation) : task;
     }
 
-    private record ObservedTask(Runnable task, Runnable observed) implements SchedulingAwareRunnable {
-        @Override public void run() { observed.run(); }
+    private static final class ObservedTask implements SchedulingAwareRunnable {
+        private final Runnable task;
+        private final NativeOperation operation;
+
+        private ObservedTask(Runnable task, NativeOperation operation) {
+            this.task = task;
+            this.operation = operation;
+        }
+
+        @Override public void run() {
+            long startedAt = operation.start();
+            try {
+                task.run();
+            } catch (RuntimeException | Error error) {
+                operation.failure(startedAt, error);
+                throw error;
+            }
+            operation.success(startedAt);
+        }
+
         @Override public boolean isLongLived() {
             return task instanceof SchedulingAwareRunnable aware && aware.isLongLived();
         }
+
         @Override public String getQualifier() {
             return task instanceof SchedulingAwareRunnable aware ? aware.getQualifier() : null;
         }

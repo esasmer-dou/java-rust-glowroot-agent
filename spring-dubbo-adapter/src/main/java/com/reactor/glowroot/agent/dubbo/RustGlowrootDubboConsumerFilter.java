@@ -15,7 +15,7 @@ import org.apache.dubbo.rpc.RpcException;
 public final class RustGlowrootDubboConsumerFilter implements Filter, Filter.Listener {
 
     private static final String OBSERVATION_KEY =
-            RustGlowrootDubboConsumerFilter.class.getName() + ".observation";
+            "com.reactor.glowroot.agent.dubbo.RustGlowrootDubboConsumerFilter.observation";
     private static final AtomicInteger IN_FLIGHT = new AtomicInteger();
 
     @Override

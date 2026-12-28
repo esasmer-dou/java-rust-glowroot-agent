@@ -10,8 +10,9 @@ public record HttpTelemetryAdapter(String id) {
         if (id.isBlank()) throw new IllegalArgumentException("HTTP telemetry adapter id is blank");
         // This readiness signal must remain visible even when the application suppresses INFO logs.
         // It is emitted once at startup and never touches the request path.
-        System.err.println(
-                "Java-Rust Glowroot HTTP telemetry active: adapter=" + id
-                        + ", transaction-type=Web");
+        StringBuilder msg = new StringBuilder(64 + id.length());
+        msg.append("Java-Rust Glowroot HTTP telemetry active: adapter=").append(id)
+                .append(", transaction-type=Web");
+        System.err.println(msg.toString());
     }
 }

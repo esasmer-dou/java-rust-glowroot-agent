@@ -18,9 +18,9 @@ import org.springframework.web.servlet.HandlerMapping;
 public final class RustGlowrootInterceptor implements AsyncHandlerInterceptor {
 
     private static final String OBSERVATION_ATTRIBUTE =
-            RustGlowrootInterceptor.class.getName() + ".observation";
+            "com.reactor.glowroot.agent.spring.RustGlowrootInterceptor.observation";
     private static final String COMPLETED_ATTRIBUTE =
-            RustGlowrootInterceptor.class.getName() + ".completed";
+            "com.reactor.glowroot.agent.spring.RustGlowrootInterceptor.completed";
     private static final Object NO_OBSERVATION_ASYNC = new Object();
     private static final Object COMPLETED = new Object();
 
@@ -222,5 +222,15 @@ public final class RustGlowrootInterceptor implements AsyncHandlerInterceptor {
         return response.getStatus();
     }
 
-    private record Observation(long token) {}
+    private static final class Observation {
+        private final long token;
+
+        private Observation(long token) {
+            this.token = token;
+        }
+
+        private long token() {
+            return token;
+        }
+    }
 }

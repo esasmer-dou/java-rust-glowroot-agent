@@ -53,7 +53,9 @@ public final class OperationRegistry {
         if (found != null) return found;
         if (snapshot.size >= capacity || service.length() + method.length() > 254) return NativeOperation.NOOP;
 
-        NativeOperation operation = NativeOperation.register(sink, type, service + "#" + method);
+        StringBuilder opName = new StringBuilder(service.length() + 1 + method.length());
+        opName.append(service).append('#').append(method);
+        NativeOperation operation = NativeOperation.register(sink, type, opName.toString());
         int nextSize = snapshot.size + 1;
         String[] nextServices;
         String[] nextMethods;
